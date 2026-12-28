@@ -2,7 +2,7 @@
 
 An answer that rests on a file which is hidden from models now is left out, whoever answers next. It rests on the files that the
 model had in front of it, and on those behind the earlier answers that it read then: `behind` in the receipt of the turn. What the
-person wrote always stays. (`without_hidden`)
+person wrote always stays. Of the others the sentences are left out that repeat what the person has cut out of a file. (`without_hidden`)
 
 An old answer says which of its files have changed or were put away since. (`as_told`)
 
@@ -19,7 +19,7 @@ import time
 from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
-from kvlink.studio import kept_texts
+from kvlink.studio import cut_answers, kept_texts
 
 MOST_NAMES = 3
 WITHHELD = "[This answer is left out here: it was given with a file that is hidden from models now.]"
@@ -142,7 +142,7 @@ def with_files(kernel: Any, turns: Sequence[Mapping[str, Any]]) -> list[Mapping[
 
 def kept(text: str, turn: Mapping[str, Any], head: str = "") -> str:
     """An answer of `with_files` for the talk of a run. `head`: the beginning of the text, which stays in any case."""
-    return kept_texts.Kept(text, [kept_texts.Source(frozenset(turn["rests_on"]), None)], "answer", head) if turn.get("rests_on") else text
+    return kept_texts.Kept(text, [kept_texts.Source(frozenset(turn.get("rests_on") or ()), None)], "answer", head)
 
 
 def hidden_now(kernel: Any, files: Collection[str], view: Any, moved: Collection[str] = ()) -> set[str]:
@@ -193,8 +193,8 @@ def _with_shown(kernel: Any, turns: list[Mapping[str, Any]], view: Any) -> list[
 
 
 def without_hidden(kernel: Any, turns: Sequence[Mapping[str, Any]], view: Any, tell: bool = True) -> tuple[list[Mapping[str, Any]], set[str], str]:
-    """The turns without the answers that rest on a file hidden since; the files behind the others; and a line for the person about what
-    is left out, and about answers after that of which it is not known. `tell`: a model reads them, see `_with_shown`."""
+    """The turns without the answers that rest on a file hidden since, and without what repeats something that the person has cut out of a file
+    (`cut_answers`); the files behind the others; and a line for the person about what is left out, and about answers after that of which it is not known. `tell`: a model reads them, see `_with_shown`."""
     of = rests_on(kernel, turns)
     behind: set[str] = set().union(*(files for files, _ in of))
     hidden = hidden_now(kernel, behind, view) if behind else set()
@@ -205,7 +205,9 @@ def without_hidden(kernel: Any, turns: Sequence[Mapping[str, Any]], view: Any, t
         elif left_out and not whole and t.get("assistant"):
             unsure = UNSURE
         out.append(t)
+    out, cut_line = cut_answers.leave_out(kernel, out, [files for files, _ in of], lambda f: kernel.model_may_see(f, view))
     if tell:
         out = _with_shown(kernel, out, view)
     what = "An earlier answer is" if left_out == 1 else f"{left_out} earlier answers are"
-    return out, behind - hidden, f"{what} left out for the model: a file that stood behind is hidden from models now.{unsure}" if left_out else ""
+    line = f"{what} left out for the model: a file that stood behind is hidden from models now.{unsure}" if left_out else ""
+    return out, behind - hidden, " ".join(filter(None, [line, cut_line]))

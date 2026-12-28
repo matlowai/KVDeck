@@ -221,6 +221,7 @@ class CodingABCoordinator:
         self.primary_kernel = primary_kernel
         self._turn_active = False
         self._lock = threading.RLock()
+        self._told_left_out: dict[str, str] = {}  # side -> the last line about earlier answers that it does not get
         self._sessions_dir = Path(primary_kernel.state_dir) / "coding_ab_sessions"
         self._sandboxes_dir = Path(primary_kernel.state_dir) / "ab_sandboxes"
         self._sessions_dir.mkdir(parents=True, exist_ok=True)
@@ -685,9 +686,9 @@ class CodingABCoordinator:
             "right_diff": git_diff_snapshot(dir_b),
         }
 
-    def _prior_turns_for_lane(self, lane_key: str, kernel: Any) -> tuple[list[Mapping[str, Any]], set[str]]:
-        """The earlier questions and answers of this side, without the answers that rest on a file which is hidden there now, and the files
-        behind the others."""
+    def _prior_turns_for_lane(self, lane_key: str, kernel: Any) -> tuple[list[Mapping[str, Any]], set[str], str]:
+        """The earlier questions and answers of this side, without what no model may get of them now (`old_answers.without_hidden`), the files
+        behind them, and a line about it for the person."""
         out: list[Mapping[str, Any]] = []
         for t in self._session.get("turns") or []:
             lane_rec = t.get(lane_key)
@@ -697,7 +698,10 @@ class CodingABCoordinator:
                 if files is None:  # from before this was noted: the files that its tools name
                     files = {str(e["path"]) for e in lane_rec.get("tool_events") or () if e.get("path")}
                 out.append({"user": turn["user"], "assistant": turn["assistant"], "receipt": {"behind": sorted(files)}})
-        return old_answers.without_hidden(kernel, old_answers.with_files(kernel, out), kernel.model_view())[:2]
+        prior, behind, line = old_answers.without_hidden(kernel, old_answers.with_files(kernel, out), kernel.model_view())
+        news = line if line != self._told_left_out.get(lane_key) else ""  # once, until it is another one
+        self._told_left_out[lane_key] = line
+        return prior, behind, news
 
     def _run_left_lane(self, prompt: str, *, max_rounds: Optional[int], max_tokens: int, timeout_s: float = DEFAULT_TURN_TIMEOUT_S) -> Iterator[tuple[str, dict[str, Any]]]:
         dir_a = validate_project_dir(self._session.get("dir_a") or str(self.primary_kernel.workspace_root))
@@ -724,7 +728,9 @@ class CodingABCoordinator:
         )
         self._active_left_runner = runner
         try:
-            prior, runner.behind = self._prior_turns_for_lane("left", k_left)
+            prior, runner.behind, line = self._prior_turns_for_lane("left", k_left)
+            if line:
+                yield ("context_relief", {"round": 0, "mode": runner.mode, "action": "left_out", "files": [], "honest_label": line})
             for ev_name, payload in runner.run(prompt, prior_turns=prior):
                 if ev_name == "done":
                     payload = {**payload, "behind": sorted(runner.behind)}
@@ -763,7 +769,9 @@ class CodingABCoordinator:
         )
         self._active_right_runner = runner
         try:
-            prior, runner.behind = self._prior_turns_for_lane("right", k_right)
+            prior, runner.behind, line = self._prior_turns_for_lane("right", k_right)
+            if line:
+                yield ("context_relief", {"round": 0, "mode": runner.mode, "action": "left_out", "files": [], "honest_label": line})
             for ev_name, payload in runner.run(prompt, prior_turns=prior):
                 if ev_name == "done":
                     payload = {**payload, "engine": "legacy_builtin", "behind": sorted(runner.behind)}
@@ -970,6 +978,8 @@ class CodingABCoordinator:
         with self._lock:
             self._session.setdefault("turns", []).append(turn_record)
             self._save_session()
+            typed = "\n".join(str(t.get("prompt") or "") for t in self._session["turns"])
+        self.primary_kernel.cut_answers.compare([(str(r["final_text"]), typed) for r in (left_receipt, right_receipt) if r and r.get("final_text")])
 
         yield ("ab_done", {
             "session_id": self._session["session_id"],

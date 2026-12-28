@@ -376,6 +376,8 @@ class CutList:
         self._folder = folder
         self._path = folder / f"{name}.json" if folder else None
         self._key_path = folder / f"{name}.key" if folder else None
+        self._said_path = folder / f"{name}.said" if folder else None
+        self._said: tuple[Any, dict[str, frozenset[str]]] = (None, {})  # what `repeated` has read, and of which state of the file
         self._expected = expected
         self._key = b""
         self._rows: list[dict[str, Any]] = []
@@ -860,17 +862,19 @@ class CutList:
                     self.look(again=True)
                 return
             new = [r for r in rows if r["id"] not in self._taken]
-            if not new:
-                return
-            if self._key != key:  # the first time, or all cuts were ended there and new ones made
+            if new and self._key != key:  # the first time, or all cuts were ended there and new ones made
                 self.start_afresh()
                 if self._folder and self._path and self._key_path:
                     self._folder.mkdir(parents=True, exist_ok=True, mode=0o700)
                     self._write(self._key_path, key)
                     self._write(self._path, json.dumps({"version": 1, "cuts": [], "seal": self._seal([], key)}).encode())
                 self._key = key
-            self._change(lambda mine, _: mine.extend(new))
-            self._taken |= {r["id"] for r in new}
+            if new:
+                self._change(lambda mine, _: mine.extend(new))
+                self._taken |= {r["id"] for r in new}
+            here, mine = {repr(r["at"]) for r in self._rows}, self.repeated()
+            if any(at in here and (at not in mine or some - mine[at]) for at, some in other.repeated().items()):
+                self.note_repeated(other.repeated())
 
     def drop(self, ids: Iterable[str]) -> list[str]:
         """Take cuts back. Returns their files. Callers make sure that it is the person who asks."""
@@ -884,7 +888,10 @@ class CutList:
                     r["not_in"] = [*r.get("not_in", ()), *sorted(more)]
             rows[:] = [r for r in rows if r["id"] not in gone]
             return files
-        return self._change(change) if gone else []
+        files = self._change(change) if gone else []
+        if self.repeated().keys() - {repr(r["at"]) for r in self._rows}:
+            self.note_repeated({})  # what is kept of answers goes with the cut
+        return files
 
     def empty(self) -> bool:
         """Nothing is cut out of any file. This is asked first: nearly every project is like that."""
@@ -911,17 +918,66 @@ class CutList:
         with self._lock:
             return [(repr(r["at"]), r["path"]) for r in self._rows]
 
-    def passages(self, path: str) -> dict[str, str]:
-        """{when it was made: the text that was cut out} of the cuts that still fit this file letter for letter. To compare with, not to show."""
+    def passages(self, path: str, text: Optional[str] = None, but: Collection[str] = ()) -> dict[str, str]:
+        """{when it was made: the text that was cut out} of the cuts that still fit this file letter for letter. To compare with, not to show.
+        `text`: that of the file, if it is at hand. `but`: cuts that the caller has already."""
         found: dict[str, str] = {}
         with self._lock:
-            rows, key = [r for r in self._rows if r["path"] == path], self._key
+            rows, key = [r for r in self._rows if r["path"] == path and repr(r["at"]) not in but], self._key
         with contextlib.suppress(OSError, TypeError, ValueError):
-            text, pairs = on_disk(self._files(path)), {}  # type: ignore[misc]
+            text, pairs = on_disk(self._files(path)) if text is None else text, {}  # type: ignore[misc]
             for r in rows:
                 if at := self._fits(key, r, text, pairs)[0]:
                     found[repr(r["at"])] = text[at[0] : at[0] + r["length"]]
         return found
+
+    # --- sentences of kept answers that repeat what was cut out (`cut_answers`) ---
+
+    def in_force(self) -> dict[str, list[str]]:
+        """{when it was made: its files} of the cuts that the person has not let in again for the file as it was then."""
+        self.look()
+        found: dict[str, list[str]] = {}
+        with self._lock:
+            for r in self._rows:
+                if "allowed" not in r:
+                    found.setdefault(repr(r["at"]), []).append(r["path"])
+        return found
+
+    def sentence(self, text: str) -> str:
+        """What is kept of a sentence. Blanks and capitals make no other one of it."""
+        return self._hash(self._key, "said", " ".join(text.casefold().split()))[:16]
+
+    def repeated(self) -> dict[str, frozenset[str]]:
+        """{when a cut was made: the sentences of kept answers that repeat it}, as `sentence` gives them. A cut that is not named here was never
+        compared with the answers. The file stands beside the list, which is read and sealed as a whole. If it is damaged, nothing was compared."""
+        with self._lock:
+            now = self._stat(self._said_path) if self._said_path else self._said[0]
+            if now != self._said[0]:
+                found: dict[str, frozenset[str]] = {}
+                with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+                    found = {str(at): frozenset(map(str, some)) for at, some in json.loads(self._said_path.read_bytes()).items()} if now else {}  # type: ignore[union-attr]
+                self._said = now, found
+            return self._said[1]
+
+    def note_repeated(self, new: Mapping[str, Iterable[str]]) -> None:
+        """Add these. Those of cuts that are gone leave. That it cannot be written stops nothing: then it is known here until KVDeck ends."""
+        fd = None
+        with self._lock:
+            try:
+                if self._folder and fcntl is not None:
+                    fd = os.open(self._folder / "lock", os.O_RDWR | os.O_CREAT, 0o600)
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                was, there = self.repeated(), {repr(r["at"]) for r in self._rows}
+                now = {at: was.get(at, frozenset()).union(new.get(at, ())) for at in (*was, *new) if at in there}
+                self._said = self._said[0], now
+                if self._said_path:
+                    self._write(self._said_path, json.dumps({at: sorted(some) for at, some in now.items()}).encode())
+                    self._said = self._stat(self._said_path), now
+            except OSError:
+                pass
+            finally:
+                if fd is not None:
+                    os.close(fd)
 
     def let_in(self, path: str, text: str, cut: str = "") -> None:
         """The person saw this text of the file and wants it loaded although this cut does not fit. Only this text, and only

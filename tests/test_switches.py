@@ -72,7 +72,7 @@ def found(k: StudioKernel, words: str = "needle") -> set[str]:
 
 
 def test_as_it_comes_every_switch_leaves_things_as_they_were(k) -> None:
-    assert {s.key: s.default for s in BY_KEY.values()} == {"hide_secret_files": True, "hide_keys": True, "hide_git_ignored": False, "list_all_text": False}
+    assert {s.key: s.default for s in BY_KEY.values()} == {"hide_secret_files": True, "hide_keys": True, "hide_git_ignored": False, "list_all_text": False, "leave_out_repeats": True}
     for way, got in lists(k).items():
         assert "logs/run.md" in got["files"] and "Git ignores" not in got["said"], way
     assert {"a.py", "logs/run.md"} <= found(k) and not OTHERS & found(k)

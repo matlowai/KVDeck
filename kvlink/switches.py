@@ -32,6 +32,7 @@ class Switch(NamedTuple):
 
 
 # The defaults are what KVDeck did before there were switches. Another default needs a matched comparison first.
+# `leave_out_repeats` came later, with a cut that holds for old answers too. How much it leaves out was measured before (docs/CHANGES.md).
 SWITCHES: tuple[Switch, ...] = (
     Switch("hide_secret_files", "Hide files with passwords (.env, *.pem, id_rsa and others) from models.",
            "Off: models can read them like any other file.", True),
@@ -41,6 +42,8 @@ SWITCHES: tuple[Switch, ...] = (
            "Off: models find them too. A file that is named is read either way.", False),
     Switch("list_all_text", "List every kind of text file for models, also .xml, .csv and .ini.",
            "Off: only code, documents and build files. The coding agent finds every kind either way.", False, stricter=False),
+    Switch("leave_out_repeats", "Leave out of earlier answers and notes of models what repeats a passage that you cut out of a file.",
+           "Off: models get them whole. What tools had read of the file stays out either way.", True),
 )
 BY_KEY: Mapping[str, Switch] = {s.key: s for s in SWITCHES}
 

@@ -191,14 +191,22 @@ class WorkingMemoryBoard:
         # A note about a file that was forgotten since, here or in the other program, goes. What the person wrote does not (`forgotten_notes`).
         self._written: dict[str, tuple[float, Optional[bool]]] = {}  # id of a note -> when, and whether the person wrote it
         self.forgotten: Callable[[Note], bool] = lambda note: False
+        # One that repeats what the person has cut out of a file is only not told. It stays on the board, for the cut can be taken back (`cut_answers`).
+        self.repeats_a_cut: Callable[[Note], bool] = lambda note: False
+
+    def notes(self) -> dict[str, Note]:
+        """All that stand on it, by their id."""
+        with self._lock:
+            items = [it for its in self._sections.values() for it in its]
+            return {str(it["id"]): note_of(it, self._behind, self._written, self.updated_at) for it in items}
 
     def left_out(self) -> frozenset[str]:
         """The notes that no model may read now."""
+        notes = self.notes()
         with self._lock:
             behind = dict(self._behind)
-            items = [it for its in self._sections.values() for it in its]
-            notes = {str(it["id"]): note_of(it, behind, self._written, self.updated_at) for it in items}
-        return frozenset(i for i, files in behind.items() if not self.may_rest_on(files)) | {i for i, n in notes.items() if self.forgotten(n)}  # they may take locks of their own
+        return frozenset(i for i, files in behind.items() if not self.may_rest_on(files)) | {
+            i for i, n in notes.items() if self.forgotten(n) or self.repeats_a_cut(n)}  # they may take locks of their own
 
     def without_forgotten(self, snap: Mapping[str, Any], forgotten: Optional[Callable[[Note], bool]] = None) -> dict[str, Any]:
         """A kept board without the notes about files that were forgotten since."""
@@ -246,8 +254,12 @@ class WorkingMemoryBoard:
 
     def for_model(self, snap: Mapping[str, Any]) -> dict[str, Any]:
         """A snapshot as a model may read it, also one that was kept with another conversation."""
-        snap = {k: v for k, v in self.without_forgotten(snap).items() if k != "written"}
-        out = frozenset(i for i, files in (snap.get("behind") or {}).items() if not self.may_rest_on(files))
+        snap = self.without_forgotten(snap)
+        behind, written, last = snap.get("behind") or {}, snap.get("written") or {}, float(snap.get("updated_at") or 0.0)
+        rows = [it for part in (*(snap.get("sections") or {}).values(), snap.get("recent_events") or ()) for it in part if it.get("text")]
+        out = frozenset(i for i, files in behind.items() if not self.may_rest_on(files)) | {
+            str(it.get("id")) for it in rows if self.repeats_a_cut(note_of(it, behind, written, last))}
+        snap = {k: v for k, v in snap.items() if k != "written"}
         kept = lambda items: [it for it in items if it.get("id") not in out]  # noqa: E731
         return {
             **{k: v for k, v in snap.items() if k != "behind"}, "pinned_items": kept(snap["pinned_items"]), "recent_events": kept(snap["recent_events"]),

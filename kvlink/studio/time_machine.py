@@ -57,6 +57,14 @@ def _json_loads(raw: Optional[str], default: Any) -> Any:
         return copy.deepcopy(default)
 
 
+def said_in(db: sqlite3.Connection) -> list[tuple[str, str, str]]:
+    """(conversation, question, answer) of all that is kept in such a file, also of deleted conversations that Undo can bring back. An answer that was
+    looked at again has both its versions."""
+    rows = db.execute("SELECT thread_id, user_text, assistant_text, CASE WHEN instr(receipt_json, '\"second_look\"') THEN receipt_json END FROM turn_frames").fetchall()
+    both = lambda raw: ((_json_loads(raw, {}).get("second_look") or {}).get("texts") or ()) if raw else ()  # noqa: E731
+    return [(str(tid), str(asked or ""), str(text)) for tid, asked, answer, raw in rows for text in dict.fromkeys((answer, *both(raw))) if text]
+
+
 def capture_workspace_tree_oid(workspace_root: Path, rel_paths: Sequence[str] = ()) -> Optional[str]:
     """Capture a lightweight git tree OID via plumbing (temp GIT_INDEX_FILE, zero `.git/worktrees`).
 
@@ -1776,6 +1784,11 @@ class StudioTimeMachineDB:
                     self._saw(r, [t["id"] for t in out[str(r["id"])]["turns"]])
                 self._heard = heard if only is None else self._heard
             return out
+
+    def said(self) -> list[tuple[str, str, str]]:
+        """(conversation, question, answer) of all that is kept here (`said_in`)."""
+        with self._lock:
+            return said_in(self._conn)
 
     def get_turn_frame(self, frame_id: str) -> Optional[dict[str, Any]]:
         with self._lock:

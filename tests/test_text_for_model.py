@@ -151,6 +151,9 @@ cuts.py:CutList._same_seal
 cuts.py:list_for_chat.expected
 coding_ab.py:CodingABCoordinator._copies_of_this_folder
 cuts.py:CutList._write
+cuts.py:CutList.repeated
+cuts.py:CutList.note_repeated
+cut_answers.py:_said_in
 desk.py:Desk._write
 desk.py:Desk.change
 desk.py:Desk.listen

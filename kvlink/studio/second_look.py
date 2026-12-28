@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any, Collection, Iterator, Mapping, Optional
 
-from kvlink.studio import old_answers, stopping
+from kvlink.studio import cut_answers, old_answers, stopping
 
 LOOK = (
     "Below are a task and a finished draft for it. Read the draft again against the task. Note in a few lines what is "
@@ -74,6 +74,8 @@ def look_again(
     receipts, texts, files = [], [], set()  # `files`: those that were loaded for one of the two calls
     for step in (1, 2):
         yield "look", {"step": step}
+        if (turn or behind) and (why := cut_answers.refuses(kernel, "\n\n".join([draft, *texts]), task, behind, float((turn or {}).get("timestamp") or (turn or {}).get("ts") or 0.0))):
+            raise ValueError(why)  # also between the two calls. A text that no model has written is the person's own
         message = f"{LOOK}\n\n{work}" if step == 1 else f"{HAND_IN}\n\n{work}\n\nYour notes:\n{texts[0]}"
         end: Mapping[str, Any] = {}
         for name, payload in kernel.stream_chat(

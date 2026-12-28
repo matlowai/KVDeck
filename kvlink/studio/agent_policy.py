@@ -476,6 +476,7 @@ class LegacyLinearPolicy:
         self.compactions: int = 0
         self.compaction_tokens_burned: int = 0
         self._stays: list[dict[str, str]] = []  # the task, then what the person wrote during it
+        self._before: list[str] = []  # and what they wrote before it
         self.cumulative_prompt_tokens: int = 0
         self.uncached_delta_tokens: int = 0
         self._last_prefix_hash: str = ""
@@ -501,6 +502,11 @@ class LegacyLinearPolicy:
                 self.messages.append({"role": "assistant", "content": old_answers.kept(a, turn)})
         self.messages.append({"role": "user", "content": user_prompt})
         self._stays = [self.messages[-1]]
+        self._before = [str(turn.get("user") or "") for turn in prior_turns]
+
+    def typed(self) -> str:
+        """What the person has written, before this run and in it."""
+        return "\n".join([*self._before, *(m["content"] for m in self._stays)])
 
     def record_message(self, words: str) -> None:
         """What the person wrote during the run, as the mailbox words it."""
@@ -509,7 +515,7 @@ class LegacyLinearPolicy:
 
     def record_assistant_reply(self, reply: str) -> None:
         if reply:
-            self.messages.append({"role": "assistant", "content": kept_texts.written(reply, self.had, "reply")})
+            self.messages.append({"role": "assistant", "content": kept_texts.written(reply, self.had, "reply", self.now)})
 
     def record_tool_outcome(self, call: Mapping[str, Any], result: Mapping[str, Any], *, sources: Sequence[kept_texts.Source] = ()) -> None:
         tname = str(call.get("name") or "")
@@ -1059,13 +1065,13 @@ class KVOSPolicy:
         # (echoing `[tool_call]` into prompt history can cause models to imitate `[tool_call]` instead of `<tool_call>`).
         cleaned = written_calls.read_reply(reply)[2].strip()
         if cleaned:
-            self.round_trace.append(kept_texts.written(f"Assistant: {cleaned[:600]}", self.had))
+            self.round_trace.append(kept_texts.written(f"Assistant: {cleaned[:600]}", self.had, now=self.now))
 
     def record_assistant_turn(self, reply: str, calls: Sequence[Mapping[str, Any]]) -> list[str]:
         """Record a structured multi-turn assistant message with native `tool_calls` in `session_tail`."""
         cleaned = written_calls.read_reply(reply)[2].strip()
         if cleaned:
-            self.round_trace.append(kept_texts.written(f"Assistant: {cleaned[:600]}", self.had))
+            self.round_trace.append(kept_texts.written(f"Assistant: {cleaned[:600]}", self.had, now=self.now))
         if not self._freeze_h_bus_mid_turn:
             self._compact_older_tail_write_args(force=False)
         call_ids: list[str] = []
@@ -1086,11 +1092,11 @@ class KVOSPolicy:
                 })
             self.session_tail.append({
                 "role": "assistant",
-                "content": kept_texts.written(cleaned if self.room is not None else cleaned[:600], self.had),
+                "content": kept_texts.written(cleaned if self.room is not None else cleaned[:600], self.had, now=self.now),
                 "tool_calls": tcs_payload,
             })
         elif cleaned:
-            self.session_tail.append({"role": "assistant", "content": kept_texts.written(cleaned if self.room is not None else cleaned[:1200], self.had)})
+            self.session_tail.append({"role": "assistant", "content": kept_texts.written(cleaned if self.room is not None else cleaned[:1200], self.had, now=self.now)})
         return call_ids
 
     def record_cutoff_recovery(self, round_idx: int, think_tokens: int) -> None:
@@ -1780,7 +1786,7 @@ class KVOSPolicy:
             if opening is not None and (leaves_out := self._opening_now()) != self._opening_rests_on:
                 self.now.met.update({f: cuts for f, cuts in leaves_out[0].items() if cuts - self._opening_rests_on[0].get(f, set())})
                 self._opening_user_text = None  # nor with what was cut out, or with an answer that rests on a file hidden since
-                self._in_front_changed |= any(new and not old for new, old in zip(leaves_out[1], self._opening_rests_on[1]))
+                self._in_front_changed |= leaves_out[1] != self._opening_rests_on[1]
             req = self._compose(view)
             loaded = self.kernel.loaded_files(view)
             if self._opening_user_text is not opening:
@@ -1793,11 +1799,15 @@ class KVOSPolicy:
         raise RuntimeError("Files were hidden again and again while the request was put together. Nothing was sent. Ask again.")
 
     def _look(self, view: Optional[CallerView] = None) -> kept_texts.Now:
-        return kept_texts.Now(self.kernel, view or self.kernel.model_view(self.thread_id), functools.partial(old_answers.hidden_now, moved=self.moved))
+        return kept_texts.Now(self.kernel, view or self.kernel.model_view(self.thread_id), functools.partial(old_answers.hidden_now, moved=self.moved), self._typed)
 
-    def _opening_now(self) -> tuple[dict[str, set[str]], list[bool]]:
-        """What the opening message has to leave out: the cuts in its files, and whether each earlier answer rests on a hidden file."""
-        return self.now.of(self._opening_files), [self.now.rests_on_hidden(t) for t in self.round_trace[:self._capsules]]
+    def _typed(self) -> str:
+        """What the person has written: before this run, as far as it goes along, and in it."""
+        return "\n".join([*(getattr(t, "head", t) for t in self.round_trace[:self._capsules]), self._asked()])
+
+    def _opening_now(self) -> tuple[dict[str, set[str]], list[str]]:
+        """What the opening message has to leave out: the cuts in its files, and the earlier answers as they may go along."""
+        return self.now.of(self._opening_files), [str(self.now(t)) for t in self.round_trace[:self._capsules]]
 
     def _forget_what_it_thought(self, sent: Sequence[Mapping[str, Any]]) -> None:
         """Some services get the model's own thinking back with its calls. From the first text on that is left out now, it may repeat it."""
@@ -2651,7 +2661,7 @@ class CodingAgentRunner:
                 n_ctx=self.n_ctx,
                 output_floor=self.max_tokens,
             )
-            self.policy.look = lambda: kept_texts.Now(kernel, kernel.model_view(self.thread_id), functools.partial(old_answers.hidden_now, moved=self.toolbox.moved_files))
+            self.policy.look = lambda: kept_texts.Now(kernel, kernel.model_view(self.thread_id), functools.partial(old_answers.hidden_now, moved=self.toolbox.moved_files), self.policy.typed)
             self.policy.notes = ProjectNotes(project_notes)
             self.shadow: Optional[ShadowLedger] = None
         else:

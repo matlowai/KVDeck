@@ -22,7 +22,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import name_meant, shown_name
-from kvlink.studio import after_edit, cloud_chat, fetched, first_place, old_answers, part_ids, pilot_actions, stopping
+from kvlink.studio import after_edit, cloud_chat, cut_answers, fetched, first_place, old_answers, part_ids, pilot_actions, stopping
 from kvlink.studio.adapters import CloudAdapter, HybridOracleAdapter
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
@@ -951,6 +951,8 @@ class Pilots(Work):
                 return self._still(question)
         if question.said is not None:
             text, data = question.said
+            now = lambda said: said if (left := self.k.cut_answers.left_of(said, getattr(question, "task", ""))) is None else left.text or cut_answers.GONE  # noqa: E731
+            text, data = now(text), {**data, **({"text": now(str(data["text"]))} if data.get("text") else {})}  # it may have been cut out since the helper ended
             piece, more = self._piece(text, start)
             return piece, {**data, "id": question.id, **({"start": more["start"]} if "start" in more else {})}
         if not question.turn:
@@ -987,4 +989,6 @@ class Pilots(Work):
         view = self._model_sees(who)
         for step in (receipt.get(after_edit.SETTING) or {}).get("steps") or ():  # it asks right after its own edits more than anybody
             heading += f"[{after_edit.words({**step, 'changed': [f for f in step['changed'] if k.model_may_see(f, view)]})}]\n"
-        return self._piece(str(turn.get("assistant") or ""), start, heading, id=turn_id, state=state, model=model)
+        turns = [t for t in list(k.threads[pilot["thread"]]["turns"]) if t["id"] in pilot["asked"]]
+        said = next(t for t in cut_answers.leave_out(k, turns, [pilot["asked"][t["id"]] for t in turns], lambda f: k.model_may_see(f, view))[0] if t["id"] == turn_id)
+        return self._piece(str(said.get("assistant") or ""), start, heading, id=turn_id, state=state, model=model)

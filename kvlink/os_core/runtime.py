@@ -377,6 +377,8 @@ class KVOSRuntime:
         self.compactor.board.files_in_front, self.compactor.board.may_rest_on = self._in_front, self._may_rest_on
         self.program_speaks = False  # a summary that comes with a command is a program's then, not the person's
         self.forgotten_notes = self.compactor.board.forgotten = ForgottenNotes(lambda: self.talk_place)
+        self._cut_answers: Any = None
+        self.compactor.board.repeats_a_cut = lambda note: self.cut_answers.goes(note)
         self.read_at: dict[str, float] = {}  # what is loaded -> when it was read, see `forget.elsewhere`
         self.looked_for_forgotten = time.time()
         self.forgotten_known: Any = None  # the state of the list that the kept bookmarks were held to
@@ -2461,6 +2463,15 @@ class KVOSRuntime:
     def _may_rest_on(self, files: Iterable[str]) -> bool:
         return all(map(self.may_tell_of, files))
 
+    @property
+    def cut_answers(self) -> Any:
+        """What of the earlier answers and notes repeats something that the person has cut out of a file."""
+        if self._cut_answers is None:
+            from kvlink.studio.cut_answers import of_chat
+
+            self._cut_answers = of_chat(self)
+        return self._cut_answers
+
     def notes_to_tell(self) -> str:
         return may_be_told(self, self.compactor.render_w0_markdown())  # KVDeck's own notes at a compaction name what was edited
 
@@ -2825,7 +2836,7 @@ class KVOSRuntime:
         if w0_md or self.compactor.board.left_out():
             parts.append(w0_md.rstrip())
         elif self._w0_capsules:
-            w0_lines = [f"- [{c['capsule_id']}] {c['summary']}" for c in self._w0_capsules if self._may_rest_on(c.get("behind") or ()) and not self.forgotten_notes(of_capsule(c))]
+            w0_lines = [f"- [{c['capsule_id']}] {c['summary']}" for c in self._w0_capsules if self._may_rest_on(c.get("behind") or ()) and not self.forgotten_notes(of_capsule(c)) and not self.cut_answers.goes(of_capsule(c))]
             parts += ["### W0 MICRO-COMPACT CAPSULES\n" + "\n".join(w0_lines)] * bool(w0_lines)
         if notices := self.notices_to_tell():
             parts.append("### DECLARATIVE FILE NOTICES\n" + "\n".join(n.rstrip() for n in notices))

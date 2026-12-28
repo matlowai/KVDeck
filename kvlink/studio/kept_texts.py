@@ -7,6 +7,9 @@ among them, a sentence stands in its place. Nothing is compared by words, so not
 when the person takes the cut back, the text goes along again. Only the sentence for a command or a search compares: it says what was run as far as
 that holds no word of what was cut out.
 
+Some texts rest on that file and it is not noted: what the model has written itself, in this answer or an earlier one, and what a program printed
+that does not name the file. Of those the sentences are left out that repeat what was cut out since they were written (`cut_answers`).
+
 If the person hides a file, the same holds for its text, for earlier answers of the conversation that rest on it, and for what the model has written
 itself since it had it.
 """
@@ -82,9 +85,10 @@ def what_ran(tool: str, arguments: Mapping[str, Any]) -> tuple[str, ...]:
     return (said.strip(),) if isinstance(said, str) and said.strip() else ()
 
 
-def written(text: str, had: Collection[str], kind: str = "wrote") -> str:
-    """What the model wrote with these files in front of it."""
-    return Kept(text, [Source(frozenset(had), None)], kind) if text and had else text
+def written(text: str, had: Collection[str], kind: str = "wrote", now: Optional["Now"] = None) -> str:
+    """What the model wrote with these files in front of it. `now`: the look for the request that it answered."""
+    knew = [Source(frozenset(), now.cuts)] if now is not None and now.looked else []
+    return Kept(text, [Source(frozenset(had), None), *knew], kind) if text and (had or knew) else text
 
 
 def like(old: Any, new: str) -> str:
@@ -110,6 +114,20 @@ def _words(text: str) -> set[str]:
     return set(_WORD.findall(text.casefold()))
 
 
+def _read(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return str(text)
+
+
+def _words_in(kept: Any) -> str:
+    """All texts and numbers in the arguments of calls, each on a line of its own."""
+    if isinstance(kept, (dict, list)):
+        return "\n".join(_words_in(v) for v in (kept.values() if isinstance(kept, dict) else kept))
+    return "" if kept is None else str(kept)
+
+
 def _repeats(text: str, words: Collection[str]) -> bool:
     """Whether one of these words stands in a text, also a part of it if that tells something."""
     def one_in(a: str, b: str) -> bool:
@@ -127,12 +145,17 @@ def kind_of(tool: str, result: Mapping[str, Any]) -> str:
 class Now:
     """What has become of the sources of kept texts: one look, for one request. A text that may go along comes back as it is."""
 
-    def __init__(self, kernel: Any, view: Any = None, hidden: Callable[[Any, Collection[str], Any], Collection[str]] = lambda *_: ()) -> None:
-        """`hidden`: names those of some files that this view may not see now (`old_answers.hidden_now`)."""
+    def __init__(self, kernel: Any, view: Any = None, hidden: Callable[[Any, Collection[str], Any], Collection[str]] = lambda *_: (),
+                 typed: Callable[[], str] = str) -> None:
+        """`hidden`: names those of some files that this view may not see now (`old_answers.hidden_now`). `typed`: all that the person has written in
+        this conversation. It goes along anyway."""
         self._kernel, self._view, self._hidden = kernel, view, hidden
         self.looked = kernel is not None
         self.cuts = known(kernel)
         self._made = kernel._cuts.made() if self.cuts else []
+        self._typed = typed
+        self._answers = getattr(kernel, "cut_answers", None) if self.cuts else None
+        self._state: Any = None  # of the answers, looked at once and only if it is needed
         self._under: dict[str, set[str]] = {}
         self._gone: dict[str, bool] = {}  # file -> whether it is hidden
         self._any_gone: dict[frozenset[str], bool] = {}
@@ -208,10 +231,60 @@ class Now:
                 self.hid |= self.gone(f for s in text.sources if s.cuts is None for f in s.files)
             return put
         if not (cut := self.cut_since(text)):
-            return text
+            return self._without_repeats(text)
         for f, cuts in cut.items():
             self.met.setdefault(f, set()).update(cuts)
-        return self._in_place_of(text, f"the person has cut something out of {_names(cut)} since", set().union(*cut.values()))
+        # What is told of a command or a search may hold no word of any newer cut, also of one in a file that has nothing to do with it.
+        return self._in_place_of(text, f"the person has cut something out of {_names(cut)} since", self.cuts.difference(self._knew(text) or ()))
+
+    @staticmethod
+    def _knew(text: Kept) -> Optional[frozenset[str]]:
+        """The cuts that were known when this was written. None: it says of itself that no cut counts for it."""
+        known = [s.cuts for s in text.sources if s.cuts is not None]
+        return frozenset.intersection(*known) if known else frozenset() if text.kind == "answer" else None
+
+    def _said_without(self, said: str, text: Kept, why: str) -> str:
+        """The words beside the calls of a reply (`text`), without what repeats something that was cut out since."""
+        left = self._answers.left_of(said, self._typed(), self._knew(text) or (), state=self._state) if self._answers is not None and said else None
+        return said if left is None else left.text or f"[What you wrote here is left out: {why}.]"
+
+    def _without_repeats(self, text: Kept) -> str:
+        """This text without the sentences that repeat something which was cut out after it was written."""
+        if (knew := self._knew(text)) is None:
+            return text
+        if self._answers is None or self.cuts <= knew | {DAMAGED} or (state := self._state or self._answers.look()) is None:
+            return text
+        self._state = state
+        body = whole = str(text)[len(text.head):] if text.startswith(text.head) else str(text)
+        calls, said = [], ""  # type: ignore[var-annotated]
+        if text.kind == "called":  # its words, not how JSON writes them: there a line end and the next word are one. What stays anyway does not count
+            sent = _read(text)
+            body = _words_in({k: v for k, v in sent.items() if isinstance(v, (str, list, dict)) and k not in _KEEPS} if isinstance(sent, dict) else sent)
+        elif text.kind == "reply":
+            calls, _, said = written_calls.read_reply(text)
+            body = f"{said}\n{_words_in(calls)}" if calls else body
+        if not (left := self._answers.left_of(body, self._typed(), knew, state=state)):
+            return text
+        for at in left.cuts:  # of `state`, which can know one that was made after this look began
+            self.met.setdefault(state.there[at][0], set()).add(at)
+        why = f"the person has cut something out of {self._answers.names(left.cuts)} since, and it repeats that"
+        if text.kind == "called":
+            return self._call_without(text, why)
+        if calls:  # nothing may be taken out of the middle of a call
+            put = self._said_without(said, text, why)
+            if put != said and said in whole and not self._answers.repeated(_words_in(calls), self._typed(), knew, state):
+                return whole.replace(said, put, 1)
+            return f"{put.strip()}\n[The tool calls that you made here are left out: {why}.]".lstrip()
+        if left.text is None:
+            return self._in_place_of(text, why, left.cuts)
+        return f"{str(text)[:len(text) - len(body)]}{left.text}"
+
+    @staticmethod
+    def _call_without(text: str, why: str) -> str:
+        """A call as valid JSON: its names and numbers stay."""
+        arguments = _read(text)
+        stays = {k: v for k, v in (arguments if isinstance(arguments, dict) else {}).items() if not isinstance(v, (str, list, dict)) or k in _KEEPS}
+        return json.dumps({**stays, "left_out": f"What you wrote here is left out: {why}."}, ensure_ascii=False)
 
     def _in_place_of(self, text: Kept, why: str, cuts: Any) -> str:
         """The sentence that stands there now. `cuts`: those because of which. False: a file is hidden."""
@@ -229,6 +302,7 @@ class Now:
             calls, _, said = written_calls.read_reply(text)
             if not cuts:
                 return f"[What you wrote here{', with its tool calls,' if calls else ''} is left out: {why}.]"
+            said = self._said_without(said, text, why)
             return f"{said.strip()}\n[The tool calls that you made here are left out: {why}.]".lstrip() if calls else str(text)
         ran = self._tells(text.what[0], cuts) if text.what and cuts and text.kind != "steps" else ""
         if text.kind == "steps":
@@ -239,7 +313,7 @@ class Now:
         else:
             what = {
                 "ran": f"The command {f'`{ran}` ' if ran else ''}ran. What it printed is left out here", "edited": "The change was made. What was said of it is left out here",
-                "failed": "This call failed. What was said of it is left out here", "wrote": "What you wrote here is left out",
+                "failed": "This call failed. What was said of it is left out here", "wrote": "What you wrote here is left out", "answer": "This answer is left out here",
             }.get(text.kind, "What was read here is left out")
         return f"{text.head}[{what}: {why}.{' Read it again if you need it.' if text.kind == 'read' and cuts else ''}]"
 

@@ -43,6 +43,7 @@ class Conversation:
         self.found: set[str] = set()  # files whose text the tools have given to the answer that is being made
         self._own_doing: set[str] = set()  # of these, hidden by a text that the model itself has written
         self._begins: str | None = None  # the first question of the talk whose yeses are known, "" for one that begins
+        self._told_cut = ""  # the last line about sentences that are left out
         self._left_out = 0  # so many answers rest on a file that is hidden now
         self._repeated = False  # thinking of the open question was ended because it repeated itself
         self._asked: list[str] | None = None  # the open question, and what the person has added to it
@@ -98,6 +99,7 @@ class Conversation:
         room = max(window - self.answer - window // 8 - self._beside(text), window // 8)
         hidden = self._behind_hidden(nodes)
         turns = [{"user": n.user_text, "assistant": WITHHELD if n.node_id in hidden else without_made_up(without_calls(n.assistant_text)) or NO_ANSWER} for n in nodes]
+        turns = self._without_what_was_cut_out(turns, nodes)
         sizes = [estimate_tokens(t["user"]) + estimate_tokens(t["assistant"]) + 2 * HEAD for t in turns]
         # When some have to leave, a quarter of the room is made free at once. Else one would leave with every question, and
         # the server would read all the others anew each time.
@@ -134,6 +136,17 @@ class Conversation:
         self._left_out = len(out)
         self.behind = set().union(*(of for i, of in files.items() if i not in out))
         return out
+
+    def _without_what_was_cut_out(self, turns: list[dict[str, str]], nodes: list["SessionNode"]) -> list[dict[str, str]]:
+        """What repeats a passage that the person has cut out of a file in Studio, as there (`cut_answers`)."""
+        from kvlink.studio import cut_answers  # it loads a lot
+
+        files = [{*(lid.partition("::")[0] for lid in (n.kv_manifest or {}).get("mounted_bricks") or ()), *((n.kv_manifest or {}).get("behind") or ())} for n in nodes]
+        left, line = cut_answers.leave_out(self._rt, [{**t, "timestamp": n.timestamp} for t, n in zip(turns, nodes)], files, self._rt.may_tell_of)
+        if line and line != self._told_cut:
+            self._rt.room.tell(line)
+        self._told_cut = line
+        return [{"user": t["user"], "assistant": t["assistant"]} for t in left]
 
     def rests_on(self, tool: str, result: Mapping[str, Any]) -> None:
         """A tool has given this to the answer that is being made."""
@@ -189,6 +202,7 @@ class Conversation:
             turn["turn_summary"], self._repeated = f"[thinking ended, it repeated itself] {turn.get('turn_summary', '')}", False
         node = tree.append_node(kind="turn", user_text="\n\n".join([self.kept_as.pop(user_text, user_text), *added]), **turn)
         self._rt.room.tell(self.not_kept())
+        self._rt.cut_answers.compare([(node.assistant_text, "\n".join(n.user_text for n in tree.branch_path()))])
         return node
 
     def not_kept(self) -> str:

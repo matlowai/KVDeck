@@ -119,7 +119,7 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
-from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, part_ids, renames, second_reader, second_try, stopping, undo_marks
+from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, cut_answers, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, part_ids, renames, second_reader, second_try, stopping, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NoRoom, NotNow, OnSave
@@ -448,7 +448,7 @@ MOST_ATTEMPTS = 3  # so often a question is put together when files are hidden, 
 CUT_NOTICE = "Models do not get this text from now on. It is still in the file."
 CUT_MORE = (
     "Commands that a coding run starts, other programs in the folder or in a copy of it, and KVDeck's terminal program and MCP server can "
-    "still read it there. What the model has written itself still goes to models. What the page's chat and coding agent had read of it does not, from the next step on. When the place is edited, the changed lines "
+    "still read it there. What the page's chat and coding agent had read of it goes no further, from the next step on. Of earlier answers and notes, models do not get the sentences that repeat its numbers, names or words; you still see them. The same thing said in other words can stay. When the place is edited, the changed lines "
     "stay hidden too. A cut hides the passage and its changed lines, not the same thing said elsewhere. A copy of the project folder begins without your cuts. If a model must never see this text, take it out of the file."
 )
 
@@ -1011,6 +1011,8 @@ class StudioKernel:
         self._hydrate_persisted_threads()
         self.forgotten_since = forgotten_since.Since(self)
         self.working_memory.forgotten = ForgottenNotes(self.forgotten_since.talks)
+        self.cut_answers = cut_answers.of_studio(self)
+        self.working_memory.repeats_a_cut = self.cut_answers.goes
         self.working_memory.restore_snapshot(self.working_memory.snapshot())  # the open conversation was read in before this was known
         self.deck = DeckAgain(self)
         self.undo_kept = UndoKept(self, self.state_dir / f"undo_{ws_sha}.db" if self.auto_persist else None)
@@ -2765,8 +2767,11 @@ class StudioKernel:
             noted.sent(self.active_bricks if eff_mode == "kv_os" else ())
             if found:
                 yield ("files_found", {**found, "thread_id": tid, **({"session_id": session_id} if session_id is not None else {})})
-            if left_out_line and self._told_left_out.get(tid) != left_out_line:
+            if self._told_left_out.get(tid, "") != left_out_line:
                 self._told_left_out[tid] = left_out_line
+            else:
+                left_out_line = ""
+            if left_out_line:
                 yield ("context_relief", {"round": 0, "mode": eff_mode, "action": "left_out", "files": [], "honest_label": left_out_line, "thread_id": tid})
             for ev_name, payload in runner.run(message, prior_turns=stopping.as_told(prior_turns, old_answers.may_name(self, self.model_view(tid)))):
                 if scope is not None and scope.is_cancelled:
@@ -2908,6 +2913,7 @@ class StudioKernel:
                 round_timings=round_receipts,
             )
             turn_rec["frame_summary"]["git_tree_oid"] = tm_res.get("git_tree_oid")
+            self.cut_answers.compare([(turn_rec["assistant"], cut_answers.typed_in([*prior_turns, turn_rec]))])
             self.record.ends(noted, turn_rec, room=int(final_receipt.get("n_ctx") or 0), run=final_receipt)
             # Advance Ephemeral T3 TTL at coding turn end and evict expired hydrated tool/skill bricks cleanly
             if eff_mode == "kv_os":
@@ -5956,6 +5962,7 @@ class StudioKernel:
         except cuts.CutUnclear:
             after = set()
         self._clear_after_cut({name}, before - after)
+        self.cut_answers.noted(name, whole)
 
     def _read_frontmatter_head(self, rel_posix: str, content: Optional[str] = None) -> dict[str, Any]:
         ext = Path(rel_posix).suffix.lower()
@@ -6397,7 +6404,10 @@ class StudioKernel:
             extra_deny_tags=eff_view.extra_deny_tags,
         ):
             return False
-        if not self._may_rest_on((entity.get("meta") or {}).get("from_files") or (), eff_view):  # a turn that was put away, with its answer
+        meta = entity.get("meta") or {}
+        if not self._may_rest_on(meta.get("from_files") or (), eff_view):  # a turn that was put away, with its answer
+            return False
+        if eff_view.principal == "agent" and self._cut_since(meta, str(entity.get("kind") or ""), content or entity.get("content") or ""):
             return False
 
         if rel_posix:
@@ -6428,6 +6438,11 @@ class StudioKernel:
         newer = self.graph.names_now(files) if files else {}
         return self._may_rest_on(files, view) and all(newer.get(f) or (self.workspace_root / f).is_file() for f in files)
 
+    def _cut_since(self, made: Mapping[str, Any], kind: str, text: str) -> bool:
+        """Whether the person has cut something out of a file behind a kept result since it was made, or it repeats that."""
+        known = made.get("known_cuts")
+        return known is not None and bool(kept_texts.Now(self).of(made.get("from_files") or (), known)) or self.cut_answers.piece_goes(kind, text, known)
+
     def _brick_visible(self, b: Mapping[str, Any], eff_view: CallerView) -> bool:
         """Whether this view may see a brick that is not the map of names."""
         if b.get("kind") == "crate":
@@ -6437,7 +6452,7 @@ class StudioKernel:
             return False
         if not self._may_rest_on(b.get("from_files") or (), eff_view):
             return False  # the answer of a tool that read a file which is hidden now
-        if eff_view.principal == "agent" and b.get("known_cuts") is not None and kept_texts.Now(self).of(b.get("from_files") or (), b["known_cuts"]):
+        if eff_view.principal == "agent" and self._cut_since(b, str(b.get("kind") or ""), str(b.get("content") or "")):
             return False  # or one out of which the person has cut something since
         rel_file = b.get("file") or b.get("source_file")
         ent = self.graph.to_look_at(str(b["id"])) or {
@@ -10171,7 +10186,7 @@ class StudioKernel:
                 "ttl_turns": ent.get("ttl_turns"),
                 "age_turns": ent.get("age_turns", 0),
                 "tool_name": ent.get("tool_name"),
-                **{k: v for k in ("from_files", "thread_id") if (v := (ent.get("meta") or {}).get(k))},  # the result of a tool, back with its conversation
+                **{k: v for k in ("from_files", "thread_id", "known_cuts") if (v := (ent.get("meta") or {}).get(k)) or k == "known_cuts" and v is not None},  # the result of a tool, back with its conversation
                 **part_ids.told(ent),
             }
             self.active_bricks = [b for b in self.active_bricks if b["id"] != brick["id"]] + [brick]
@@ -16794,7 +16809,7 @@ class StudioKernel:
                             "Nothing was sent: files whose text is in this question were hidden from models, forgotten or cut meanwhile. Ask again."
                         )
                     before = self.texts_so_far()
-                    now = kept_texts.Now(self)
+                    now = kept_texts.Now(self, typed=lambda: cut_answers.typed_in([*((self.threads.get(tid) or {}).get("turns") or ()), {"user": cleaned_msg}]))
                     given = tool_transcript.now(now)  # what the tools gave, without what was cut out since
                     looked: dict[Any, Any] = {}  # each file is looked at once while this attempt is put together (`_looking`)
                     said = (health.get("gpu_metrics") or {}) if use_native_kv and round_idx == attempt == 0 else None
@@ -16890,9 +16905,9 @@ class StudioKernel:
                     if answerer is not None:
                         files = {*composed["files"], *read_files}
                     files |= {*composed["behind"], *behind}
-                    if (line := composed["left_out_line"]) and self._told_left_out.get(tid) != line:
+                    if (line := composed["left_out_line"]) != self._told_left_out.get(tid, ""):
                         self._told_left_out[tid] = line
-                        say.append(("card_full", {"text": line}))
+                        say += [("card_full", {"text": line})] * bool(line)
                     if new := {f for f, ids in now.met.items() if ids - cut_told}:
                         cut_told.update(*now.met.values())
                         say.append(("card_full", {"text": kept_texts.told(new)}))
@@ -17321,7 +17336,7 @@ class StudioKernel:
                             content=f"### TOOL: {tname}\nArgs: {json.dumps(targs)}\nResult: {t_summary}\n",
                             ttl_turns=ttl,
                             arguments={**targs, "__thread__": tid},
-                            meta={"thread_id": tid, "from_files": sorted(read_now)},
+                            meta={"thread_id": tid, "from_files": sorted(read_now), "known_cuts": sorted(source.cuts or ())},
                         )
                         with self._lock:
                             for sup in superseded:
@@ -17586,6 +17601,7 @@ class StudioKernel:
                 round_timings=chat_round_timings,
             )
             turn_record["frame_summary"]["git_tree_oid"] = tm_res.get("git_tree_oid")
+            self.cut_answers.compare([(str(turn_record["assistant"]), cut_answers.typed_in((self.threads.get(tid) or {}).get("turns") or ()))])
             self.record.ends(noted, turn_record, tools=tool_calls_log, room=int(health.get("max_model_len") or 0))
         self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "chat_turn_done", "ephemeral": is_ephemeral}, session_id=session_id)
         if cancelled:
@@ -19608,7 +19624,7 @@ class StudioKernel:
                     if thr.get("w0_snapshot"):
                         thr["w0_snapshot"] = self.working_memory.for_model(thr["w0_snapshot"])
                     thr["turns"] = [  # an answer that is left out leaves nothing of its making either
-                        {k: v for k, v in t.items() if k in ("id", "user", "assistant", "ts")} if t.get("assistant") == old_answers.WITHHELD else t
+                        {k: v for k, v in t.items() if k in ("id", "user", "assistant", "ts")} if t.get("assistant") == old_answers.WITHHELD or t.get("left_out") or t.get("has_cut") else t
                         for t in old_answers.without_hidden(self, thr.get("turns") or [], eff_view, tell=False)[0]
                     ]
                     for turn in thr["turns"]:

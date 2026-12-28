@@ -357,10 +357,10 @@ def test_both_sides_of_a_comparison(studio: Any, noted: bool) -> None:
     for t in ab._session["turns"] if not noted else ():
         (t["left"] or t["right"]).pop("behind")
     for lane, kernel in asked.items():
-        prior, behind = ab._prior_turns_for_lane(lane, kernel)
+        prior, behind, _ = ab._prior_turns_for_lane(lane, kernel)
         assert MARK in str(prior) and behind == {"memo.md"}
         hide(kernel)
-        prior, behind = ab._prior_turns_for_lane(lane, kernel)
+        prior, behind, _ = ab._prior_turns_for_lane(lane, kernel)
         assert MARK not in str([t["assistant"] for t in prior]) and prior[0]["user"] == "Look at the memo." and not behind
 
 
