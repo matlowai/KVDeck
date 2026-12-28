@@ -4,7 +4,7 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 28, 2026
 
-- **The coding agent asks less often for your terminal.** It has terminals of its own. In 46 of 607 calls our model wrote the line into the wrong field; KVDeck left it out without a word and named your terminal as one that is there, so now and then the agent asked to use that one. The line counts now, and the agent gets its own terminal.
+- **The coding agent asks less often for your terminal.** It has terminals of its own. In 46 of 607 calls our model wrote the line into the wrong field; KVDeck left it out without a word and named your terminal as one that is there, so now and then the agent asked to use that one. The line counts now, and the agent gets its own terminal. And if it writes only "1", KVDeck knows that Terminal 1 is meant.
 - **The chat no longer announces its first step and then stops.** Now and then our model wrote the call of a tool as code in its text, `list_workspace_files(prefix="docs")`, and "Let me run that now.", and nothing came of it. KVDeck took it for text. Now it runs, if the tool only reads, lists or searches and the answer ends there. In an explanation that goes on behind it, and in a code block, it stays text.
   - A call with its name and fields mixed up could be shown to you as the answer, in the chat of the page and in `kvdeck chat`. Now the model is told what is wrong with it and writes it again, as it already was with the coding agent.
   - In 35,899 answers from our tests this makes a difference in 15, and all 15 were calls that had come to nothing.

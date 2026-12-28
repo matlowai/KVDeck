@@ -127,7 +127,10 @@ def find(kernel: Any, me: str, name: str, line: str) -> Optional[Terminal]:
     """`me`: the id of the agent. Without a name, or with one that does not exist: for a line one of its own that is free, else the one that it used last. None: there is none."""
     ts = kernel.terminals.all()
     if name:
-        found = next((t for t in ts if name.strip().lower() in (t.name.lower(), t.id)), None)
+        called = name.strip().lower()
+        found = next((t for t in ts if called in (t.name.lower(), t.id)), None)
+        if found is None and called.isdigit():  # "1" for "Terminal 1", as our model wrote it: its answer to a program there went to a new terminal
+            found = next((t for t in ts if t.name.lower() == f"terminal {called}"), None)
         if found is not None:
             return found
         if not line:  # a key or a look needs the very terminal that was meant

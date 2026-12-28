@@ -583,6 +583,16 @@ def test_a_name_that_does_not_exist_gives_the_agent_a_terminal_of_its_own(agent,
     assert "Yours: Terminal 2" in said and "Not yours: Terminal 1" in said
 
 
+def test_the_number_alone_means_the_terminal_with_that_number(agent, kernel):  # noqa: F811
+    mine = kernel.terminals.open()
+    (kernel.workspace_root / "ask.py").write_text("print('got', input())\n")
+    kernel.terminals.typed(mine.id, "python3 ask.py\r")
+    until(lambda: mine.runs() == "python3 ask.py", "it does not run")
+    got = use(agent, type="blue", terminal="1")
+    assert got["ok"] and got["terminal"] == "Terminal 1" and "got blue" in got["raw_text"] and len(agent.asked) == 1, "it is the person's, so it asks"
+    assert use(agent, type="echo up", terminal="7")["terminal"] == "Terminal 2", "there is no such one"
+
+
 def test_a_line_in_the_field_of_the_other_tool_is_typed_all_the_same(agent, kernel):  # noqa: F811
     """`command` as with `run_command`: it was left out without a word, the agent was told of "Terminal 1", and ran its server in the person's terminal."""
     mine = kernel.terminals.open()
