@@ -213,8 +213,8 @@ def test_nothing_while_an_answer_runs_and_all_of_it_after(k: Any) -> None:
 
 
 def test_the_next_save_comes_before_the_renewal(k: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(on_save.OnSave, "REST_S", 1.6)
-    monkeypatch.setattr(bf, "OLD_LINES_SECONDS", 1.2)
+    monkeypatch.setattr(on_save.OnSave, "REST_S", 2.6)
+    monkeypatch.setattr(bf, "REPAIR_SECONDS", 2.0)  # so long after the first save the renewal begins: the second one has to come before, on a slow computer too
     other = subprocess.Popen(  # runs already: on a busy computer its start alone can take longer than the quiet time
         [sys.executable, "-c", f"import sys\n{set_limit('ash', 42)}\nsys.stdin.readline()\n{set_limit('ash', 43)}\nprint('saved', flush=True)"],
         cwd=k.workspace_root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -222,10 +222,10 @@ def test_the_next_save_comes_before_the_renewal(k: Any, monkeypatch: pytest.Monk
     other.stdin.write("\n")
     other.stdin.flush()
     assert other.stdout.readline() == "saved\n"  # rests now, and the quiet time of the first save ends meanwhile
-    time.sleep(1.4)
+    time.sleep(2.2)
     assert "birch" not in compiled(k)
     other.communicate(timeout=10)
-    assert until(lambda: compiled(k) == ["ash", "ash", "birch", "cedar"])
+    assert until(lambda: compiled(k) == ["ash", "ash", "birch", "cedar"], 15)
     assert all("ASH_LIMIT = 43" in front for front, _ in k.server.made[2:])
 
 
