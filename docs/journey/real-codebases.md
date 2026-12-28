@@ -1,6 +1,8 @@
 # Bricks on real codebases
 
-**KVDeck as it is now, on seven whole projects: 996 of 1,080 questions right. Normal reading: 1,008.** That is 1.1 points behind. At most 24,000 tokens of files were loaded, and our test script asked the server directly: this shows how well stored files are read, not how well the whole program finds them. Details in [the newest run](#the-newest-run-kvdeck-as-it-is-now).
+**On real work KVDeck answers as well as a model that reads everything as text.** 78 real commits done again by the coding agent and 380 questions about real projects while real commits came in: 428 of 458 right with KVDeck, 433 with everything as text. After a change the answer is there in 6.6 instead of 11.5 seconds. [The run on real work](#real-work-december-28-2026), December 28, 2026.
+
+**Earlier, on seven whole projects: 996 of 1,080 questions right. Normal reading: 1,008.** That is 1.1 points behind. At most 24,000 tokens of files were loaded, and our test script asked the server directly: this shows how well stored files are read, not how well the whole program finds them. Details in [the run of December 22](#seven-projects-december-22-kvdeck-as-it-was-then).
 
 The numbers on this page come from Studio's way of loading files. The terminal program `kvdeck chat` used the old rule until December 23; [now it loads files as Studio does](#the-terminal-chat). In Pi, KVDeck works with text and joins no stored files.
 
@@ -26,7 +28,49 @@ That is 1.3 points, with a 95% range from -0.5 to +3.3, so we cannot say for cer
 
 [Back to the short story](README.md)
 
-## The newest run: KVDeck as it is now
+## Real work, December 28, 2026
+
+Everything here comes from real projects. Nothing was planted, and no file was made up. All of it goes through KVDeck itself, version [`647698d`](https://github.com/matlowai/KVDeck/commit/647698d), as a person would use it.
+
+- **Changes.** 78 commits from 27 open Python projects, at most four from one, all made since December 4, 2026, the day the model came out. The coding agent gets the title of the commit, the names of the failing tests and the line that runs them. It counts as solved if these tests pass afterwards and no other in the same files breaks.
+- **Questions.** 380 in 40 conversations over 38 projects: who calls this function, where is it defined, what is the default, what did this commit change, why does this test fail. Meanwhile 80 real commits come in, and files leave and are loaded. A program wrote the questions and read the right answers out of the files. No model judged.
+- **The other side** is KVDeck's own older way: all loaded files as text in front, with a prompt cache that finds them again. Same files, same questions, same seeds.
+
+What counts as "as good" was written down before the first answer: the whole 95% range above -5 points for both parts together, above -15 for the changes and above -6 for the questions.
+
+| Right | KVDeck | Everything as text | Difference, points (95%) | |
+|---|---|---|---|---|
+| Changes | 70 of 78 | 72 of 78 | -2.6 (-8.5 to +3.7) | as good |
+| Questions | 358 of 380 | 361 of 380 | -0.8 (-2.7 to +1.0) | as good |
+| **Together** | **428 of 458** | **433 of 458** | **-1.1 (-2.8 to +0.6)** | **as good** |
+
+| Seconds, middle values, ten tasks at once | KVDeck | Everything as text |
+|---|---|---|
+| First word, files just changed or swapped | **4.1** | 7.0 |
+| Whole answer, files just changed or swapped | **6.6** | 11.5 |
+| First word, the first question | **1.4** | 8.6 |
+| Loading the files before that | 12.5 | **0.1** |
+| First word, nothing has changed | 1.1 | **0.3** |
+| Whole answer, nothing has changed | **2.6** | 3.8 |
+| A whole run of the agent, mean | 234 | **216** |
+
+**What we read in the lost cases.** We looked at each of the eight changes that KVDeck did not solve. None could be traced to the stored files.
+
+- Three times KVDeck had told the agent, after four rounds of commands, to edit now or to give its answer. It gave its answer, with tests still red. The other side was told the same as often and lost nothing by it, so that KVDeck was hit three times may be chance.
+- Four times the run had reached KVDeck's limit of 15 minutes. In two of them about 150 seconds went by waiting for our test box.
+- Once the agent wrote its command as text, and KVDeck took that for the answer.
+
+We are repairing all three, and then we will try again with commits that nobody has looked at.
+
+**What to know about the numbers**
+
+- Two of the six changes that the other side lost were finished, but the agent had left them in `git stash`. Counted as solved it is 70 against 74, -5.1 points (-10.8 to 0.0). That is still inside the bar, but nearer to a loss.
+- With 78 changes only a large difference shows, of about 15 points. The 5 points of the headline rest mostly on the questions.
+- The agent's runs are longer with KVDeck because it ran larger tests and waited for its turn in our test box. KVDeck itself takes 0.2 seconds a step. The difference may be chance.
+- KVDeck puts the text of a file that you ask about beside your question. That did not raise the number of right answers here: 392 with it, 395 without, of 419.
+- One model, Qwen4-35B-A3B, one card, Python only. Whether an explanation is good was not tested.
+
+## Seven projects, December 22: KVDeck as it was then
 
 Seven projects, 120 questions each, and Isaac Lab three times with other random seeds. All rows got the same files, swaps, edits and questions. "Now" is KVDeck at [`be839c5`](https://github.com/matlowai/KVDeck/commit/be839c5), with all repairs of December 22. "Before" is the new rule without them.
 
