@@ -6,7 +6,8 @@ and Flare `KVB2OFFL` Block-4 NoPE `IDX_K` binary decoder (with pure-stdlib fallb
 `kvlink` remains zero-torch and zero-mandatory-NumPy at import time).
 
 Validated branches (Prospective Blind Holdout #2 + Wave 5/6/7/9/10):
-  1. `> 786,432` tok -> `k8_superscout_hive` (`jepa_gdn_ortho_sym_norm`, K=8, peak_pages_cap=16384)
+  1. `> 786,432` tok -> `k8_superscout_hive` (K=8, peak_pages_cap=16384; measured with `jepa_gdn_ortho_sym_norm`,
+     the plan names it only with a `compose_mode_k_threshold`)
   2. `json_player_boundary` & `<= 96,000` tok -> `k1_unsplit_agent` (`decay_blend`, K=1)
   3. `json_session_boundary` / multi-turn dialogue -> `k4_turn_overlap` (`decay_blend`, K=4, overlap=512)
   4. `exemplar_density >= 12.0` (LICL / Many-Shot) -> `k4_exemplar` (`decay_blend`, K=4)
@@ -150,8 +151,8 @@ def select_compose_mode(
 
     - Honors explicit non-empty `requested` overrides verbatim.
     - `K <= 2` (primer-conditioned or single-brick agent log) -> `"naive_last"`.
-    - `3 <= K < k_threshold` (default `3..7`) -> `"decay_blend"`.
-    - `K >= k_threshold` (default `>= 8`) -> `"jepa_gdn_ortho_sym_norm"`.
+    - `K >= 3` -> `"decay_blend"`.
+    - only with a threshold (0, the default, is none): `K >= k_threshold` -> `"jepa_gdn_ortho_sym_norm"`.
     """
     return select_compose_mode_for_k(
         k_bricks,
@@ -678,7 +679,7 @@ class AutoRouterV2:
     ) -> None:
         self.enabled = bool(enabled)
         self.compose_setting: Callable[[], str] = lambda: AUTO_COMPOSE_MODE  # what the workspace has chosen; the owner sets it
-        self.compose_mode_k_threshold = max(2, int(compose_mode_k_threshold))
+        self.compose_mode_k_threshold = max(0, int(compose_mode_k_threshold))
         self.super_scout_token_threshold = int(super_scout_token_threshold)
         self.compact_agent_max_tokens = int(compact_agent_max_tokens)
         self.prose_code_rate_floor = float(prose_code_rate_floor)
@@ -793,7 +794,7 @@ class AutoRouterV2:
         if enabled is not None:
             self.enabled = bool(enabled)
         if compose_mode_k_threshold is not None:
-            self.compose_mode_k_threshold = max(2, int(compose_mode_k_threshold))
+            self.compose_mode_k_threshold = max(0, int(compose_mode_k_threshold))
         if sigreg_margin_threshold is not None:
             self.sigreg_margin_threshold = float(sigreg_margin_threshold)
         if keystone_balance is not None:

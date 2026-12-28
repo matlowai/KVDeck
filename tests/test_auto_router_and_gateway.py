@@ -112,10 +112,8 @@ class TestSeam1AutoRouterAndKVB2(unittest.TestCase):
     def test_auto_k_regime_compose_mode_law(self) -> None:
         for k in (1, 2):
             self.assertEqual(select_compose_mode(k), "naive_last")
-        for k in (3, 4, 7):
+        for k in (3, 4, 7, 8, 10, 16, 32):
             self.assertEqual(select_compose_mode(k), "decay_blend")
-        for k in (8, 10, 16, 32):
-            self.assertEqual(select_compose_mode(k), "jepa_gdn_ortho_sym_norm")
         # Explicit overrides honored
         self.assertEqual(select_compose_mode(8, requested="decay_blend"), "decay_blend")
         self.assertEqual(select_compose_mode(2, requested="naive_last"), "naive_last")
@@ -126,7 +124,7 @@ class TestSeam1AutoRouterAndKVB2(unittest.TestCase):
         router = AutoRouterV2()
         plan = router.classify_document_blind("long archive text", est_tokens=SUPER_SCOUT_TOKEN_THRESHOLD + 1)
         self.assertEqual(plan.strategy, "k8_superscout_hive")
-        self.assertEqual(plan.compose_mode, "jepa_gdn_ortho_sym_norm")
+        self.assertEqual(plan.compose_mode, "decay_blend")
         self.assertEqual(plan.k_bricks, 8)
         self.assertEqual(plan.peak_pages_cap, 16384)
         self.assertTrue(plan.l3_uncapped)
@@ -317,7 +315,7 @@ class TestSeam1AutoRouterAndKVB2(unittest.TestCase):
         self.assertTrue(expected_keys.issubset(set(FIELD_BY_KEY.keys())))
         self.assertEqual(FIELD_BY_KEY["auto_router_enabled"].default, True)
         self.assertEqual(FIELD_BY_KEY["sigreg_checkpoint_path"].default, DEFAULT_QWEN4_SIGREG_CHECKPOINT)
-        self.assertEqual(FIELD_BY_KEY["compose_mode_k_threshold"].default, 8)
+        self.assertEqual(FIELD_BY_KEY["compose_mode_k_threshold"].default, 0)
         self.assertAlmostEqual(FIELD_BY_KEY["context_reset_fill_threshold"].default, 0.75)
         self.assertEqual(FIELD_BY_KEY["ast_cow_skip_cosmetic"].default, True)
 
@@ -695,7 +693,7 @@ class TestSeam2HTTPAndMCPIntegration(unittest.TestCase):
                 c3 = by_id[3]["result"]["structuredContent"]
                 self.assertFalse(by_id[3]["result"]["isError"])
                 self.assertEqual(c3["ingest_plan"]["strategy"], "k8_superscout_hive")
-                self.assertEqual(c3["compose_mode"], "jepa_gdn_ortho_sym_norm")
+                self.assertEqual(c3["compose_mode"], "decay_blend")
                 # tools/call #2: check_cow_edit (semantic edit -> refresh_single_brick & b_alpha methylated)
                 c4 = by_id[4]["result"]["structuredContent"]
                 self.assertEqual(c4["event"]["action"], "refresh_single_brick")

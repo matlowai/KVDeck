@@ -129,13 +129,13 @@ class TestAdaptiveKEntanglementGuard(unittest.TestCase):
         router = AutoRouterV2()
         huge_tokens = SUPER_SCOUT_TOKEN_THRESHOLD + 100_000
 
-        # Without embeddings: exact legacy K=8 Super-Scout behavior preserved
+        # Without embeddings: K=8 Super-Scout, joined as everywhere else
         plan_plain = router.classify_document_blind("x" * 1000, est_tokens=huge_tokens)
         self.assertEqual(plan_plain.strategy, "k8_superscout_hive")
         self.assertEqual(plan_plain.k_bricks, 8)
-        self.assertEqual(plan_plain.compose_mode, "jepa_gdn_ortho_sym_norm")
+        self.assertEqual(plan_plain.compose_mode, "decay_blend")
 
-        # High coherence embeddings -> stays K=8 sym_norm
+        # High coherence embeddings -> stays K=8
         res_coh = router.route_document_and_query(
             "coherent codebase",
             est_tokens=huge_tokens,
@@ -143,7 +143,7 @@ class TestAdaptiveKEntanglementGuard(unittest.TestCase):
         )
         self.assertEqual(res_coh.final_branch, "k8_superscout_hive")
         self.assertEqual(res_coh.ingest_plan.k_bricks, 8)
-        self.assertEqual(res_coh.compose_mode, "jepa_gdn_ortho_sym_norm")
+        self.assertEqual(res_coh.compose_mode, "decay_blend")
         self.assertEqual(res_coh.channel_used, "superscout_k8")
 
         # Low coherence disjoint MDQA embeddings -> steps down to K=4 decay_blend (doc-aligned)

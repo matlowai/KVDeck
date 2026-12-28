@@ -1,11 +1,11 @@
 {
   "core_id": "strict_systems_engineer",
-  "core_sha256": "ae2ea8a457747efa3f7644fa18517b17b7cf3f84bfa1fcab3132b18629dc603e",
+  "core_sha256": "3d8157cd2a1b0edf00a5f0a5adf5be2f32854950b1e5403e1684541d4e10f094",
   "created_at": 1765900800.0,
   "default_max_tokens": 262144,
   "event_count": 2,
   "file_hashes": {
-    "basis.json": "d0d45a187273bc6068b1c2a605e147cb1e7c6212363e1b9fd113698a82baa132",
+    "basis.json": "bcef5a87c59c1b81abeba5b60c6e4a398bec4db6e2df8b3a9f54f1746a9d92da",
     "l3_events.jsonl": "fe074b1de6593fb9a6e548152caedf7bcf06644a7aefe83382e2c3e11869a8f4",
     "l3_lessons.md": "044843aebb35b96c522108af08687266be798fa9b91b1eb229a7875241b307bc",
     "reflexes.json": "fd1b5ddd339fc2fc63d029615c0af2f792c20a57801b9ea19f7d2455cd1d5782",
@@ -15,7 +15,7 @@
   "layer_hashes": {
     "history": "c7fb091370df42be44a37875fab8d81385ecf0dc1887c3a29d49fe5fed03b0e1",
     "reflexes": "fd1b5ddd339fc2fc63d029615c0af2f792c20a57801b9ea19f7d2455cd1d5782",
-    "soul": "d0d45a187273bc6068b1c2a605e147cb1e7c6212363e1b9fd113698a82baa132",
+    "soul": "bcef5a87c59c1b81abeba5b60c6e4a398bec4db6e2df8b3a9f54f1746a9d92da",
     "world": "1bd5eda0f455e9fed9032ded904ae8e3b50382854c434bd15ae41a411538d907"
   },
   "lineage": [],

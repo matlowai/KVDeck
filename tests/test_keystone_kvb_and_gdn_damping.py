@@ -721,7 +721,7 @@ class TestAutoRouterAndKvdeckdWiring(unittest.TestCase):
             task_mode="general",
             auto_keystone=True,
         )
-        self.assertEqual(md_qwen4.compose_mode, "jepa_gdn_ortho_sym_norm")
+        self.assertEqual(md_qwen4.compose_mode, "decay_blend")
         self.assertEqual(md_qwen4.keystone_balance, 2.0)
         self.assertEqual(md_qwen4.keystone_anchor_brick, "b0")
         self.assertEqual(md_qwen4.gdn_damping_gamma, 1.0)

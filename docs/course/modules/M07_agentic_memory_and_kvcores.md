@@ -108,7 +108,7 @@ Once an agent accumulates verified invariants, rejected dead-ends, Hebbian co-ac
 #### Why Separate These Exact 4 Layers?
 | Layer | File(s) | What Lives Here | Why It Is Decoupled |
 |---|---|---|---|
-| **Layer 1 · Soul / Basis** | `basis.json` *(+ optional `voice_pack.safetensors`)* | `SoulBasis` + `GrowthPolicy`: principles, `failure_reflection_modes`, `consolidation_reflection_modes` (validated against the 16 canonical modes), `delta_harvest_focus`, `router_overrides` (`sigreg_margin`, `fill_threshold`, `compose_mode_k_threshold`), `lora_anchor`, `default_max_tokens=262,144`, and optional **`4.7–7.95 KB`** (`10 s` Studio default / `25`-voice catalog / minted) / **`11.8–14.8 KB`** multi-style/persona / **`39.1–43.3 KB`** 18-slot WSOLA-v2 dial `16-RVQ` custom voice pack ([M06 §6.5–6.6](M06_cross_scale_kv_transport.md)). | Lets you define **explicit growth inclinations** (`strict_systems_engineer`, `exploratory_architect`, `minimal_control`) and swap Souls — plus `25`-voice casts (`118.45 KB` total) in `0.00007–0.16 ms` — cleanly across identical repos! |
+| **Layer 1 · Soul / Basis** | `basis.json` *(+ optional `voice_pack.safetensors`)* | `SoulBasis` + `GrowthPolicy`: principles, `failure_reflection_modes`, `consolidation_reflection_modes` (validated against the 16 canonical modes), `delta_harvest_focus`, `router_overrides` (`sigreg_margin`, `fill_threshold`), `lora_anchor`, `default_max_tokens=262,144`, and optional **`4.7–7.95 KB`** (`10 s` Studio default / `25`-voice catalog / minted) / **`11.8–14.8 KB`** multi-style/persona / **`39.1–43.3 KB`** 18-slot WSOLA-v2 dial `16-RVQ` custom voice pack ([M06 §6.5–6.6](M06_cross_scale_kv_transport.md)). | Lets you define **explicit growth inclinations** (`strict_systems_engineer`, `exploratory_architect`, `minimal_control`) and swap Souls — plus `25`-voice casts (`118.45 KB` total) in `0.00007–0.16 ms` — cleanly across identical repos! |
 | **Layer 2 · Episodic History** | `l3_events.jsonl`, `l3_lessons.md` | Append-only `CausalEvent` timeline + deduplicated invariants (`dnr:*`, `dead_end:*`). | Portable across workspaces, models, and tokenizers (`L4`), never silently truncated. |
 | **Layer 3 · World Mounts** | `world_mounts.json` | `workspace_root`, `brick_ids`, `ast_hashes`, `sigreg_checkpoint_path`, `read_only_shared`. | Lets two adapting cores share the **exact same read-only `.kvb` repository world** without duplicating VRAM! |
 | **Layer 4 · Reflex State** | `reflexes.json` | Learned `hebbian_edges` (`b_a<->b_b`), `cow_stats`, `routing_branch_counters`, `channel_counters`, `step_t`. | Fast-path non-verbal adaptation — tracks *how* the core routes and co-activates bricks over time. |
@@ -121,7 +121,7 @@ Once an agent accumulates verified invariants, rejected dead-ends, Hebbian co-ac
 
 Two ready-to-inspect starter `.kvcore/` bundles ship right inside this course under [`docs/course/cores/`](../cores/):
 - **`strict_systems_engineer_starter.kvcore/`** (`failure_modes: deductive, adversarial, reductionist, systems_thinking`; `fill_threshold=0.72`; `sigreg_margin=0.055`; auto-locks AST hash invariants on semantic edits)
-- **`exploratory_architect_starter.kvcore/`** (`failure_modes: analogical, inductive, first_principles, abductive`; `fill_threshold=0.78`; `sigreg_margin=0.038`; `compose_mode_k_threshold=6`)
+- **`exploratory_architect_starter.kvcore/`** (`failure_modes: analogical, inductive, first_principles, abductive`; `fill_threshold=0.78`; `sigreg_margin=0.038`)
 
 ---
 

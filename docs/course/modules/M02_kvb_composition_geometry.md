@@ -119,6 +119,8 @@ Mounting composed views allocates fresh relocated KV pages inside Helios's bound
 | **`K <= 4`** | **`decay_blend` (`γ = 0.65`)** | `74.1%` across `27×2`; gentle recency bias helps short 2–4 brick stacks when Brick 1 still holds `27.5%` weight |
 | **`K >= 8`** | **`jepa_gdn_ortho_sym_norm`** | **`+12.5pp`** accuracy vs. `decay_blend` at `K=8`, **`-51.6%` MeanGen**, **`-79.4%` MaxGen**, `4.85 ms` live HTTP; cross-family validated on `Qwen4-35B-A3B`, `Olmicro-2.7B`, and `Qwen3.5-2B` |
 
+**What KVDeck does since December 28, 2026:** it joins with `decay_blend` from 3 pieces on, also at `K >= 8`. In KVDeck itself, with whole files loaded and up to 16 pieces, both ways gave as many right answers (1,230 and 1,232 of 1,268), and `decay_blend` needs the running states of only the first piece and the last four on the card. The table above is from tests with long texts cut into pieces. If you want its second row, set `compose_mode_k_threshold` to 8, or choose `jepa_gdn_ortho_sym_norm` yourself.
+
 > **Honest Causal Null — MRoPE Relevance Reordering (`day_gpu0_mrope_order`, `354/354` Audited Trials):**  
 > An early 4-task probe flipped `2/4 → 4/4` when sorting mounted bricks in ascending IDF relevance order (placing the most relevant brick closest to the query under MRoPE). Before shipping it, we ran a `354`-trial controlled audit (`Cutoffs = 0`, `256k` output allowance). **It did not generalize:** canonical **`natural_order` (`37/54 = 68.5%`) beat both `asc` and `desc` (`35/54 = 64.8%`, `p = 0.75`; `p >= 0.25` across all 4 contrasts)**, and at `K=8` `k8_sym_natural` (`21/32 = 65.6%`) beat `k8_db_natural` (`19/32 = 59.4%`). **Law L1 in action:** never trust a 4-task probe over a paired evaluation—keep canonical `natural_order`!
 >

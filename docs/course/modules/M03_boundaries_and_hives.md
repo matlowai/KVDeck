@@ -33,7 +33,7 @@ All five structural strategies are implemented in **`100%` domain-label-blind**,
 ```mermaid
 flowchart TD
     In["Raw Document + est_tokens<br/>(0 domain labels, <1 ms CPU)"] --> G1{"est_tokens > 786,432?"}
-    G1 -- Yes --> B1["Branch 1: k8_superscout_hive<br/>K=8, sym_norm, cap=16,384 pages"]
+    G1 -- Yes --> B1["Branch 1: k8_superscout_hive<br/>K=8, sym_norm*, cap=16,384 pages"]
     G1 -- No --> G2{"json_player_boundary<br/>AND <= 96,000 tok?"}
     G2 -- Yes --> B2["Branch 2: k1_unsplit_agent<br/>K=1, decay_blend, 0 seams"]
     G2 -- No --> G3{"Dialogue JSON or<br/>>= 8 speaker turns?"}
@@ -42,6 +42,8 @@ flowchart TD
     G4 -- Yes --> B4["Branch 4: k4_exemplar<br/>K=4, decay_blend"]
     G4 -- No --> B5["Branch 5: l3_dual_channel<br/>L3 uncapped + Dual-Channel<br/>(+ v2 Prose Guard if code_rate < 1.0)"]
 ```
+
+\* As it was measured. Without a threshold of your own (`compose_mode_k_threshold`) KVDeck's plan names `decay_blend` here since December 28, 2026; see `M02`.
 
 #### Why `AutoRouterV2` Succeeded on Strictly Unseen Holdouts
 Across two strictly disjoint 32-document blind holdouts (`64` unseen documents total), adding the `k1_unsplit_agent` branch and the v2 Prose Guard (`code_rate < 1.0` → stricter Ch1 IDF `rare_hits >= 3, margin >= 1.50`) lifted prospective blind accuracy to **`-1.56pp` vs. Cold Flat (`p = 1.0`)**, with **all `5/5` mounted branches tying Cold Flat at exact `0.0pp` delta and `-93.4%` prefill**!

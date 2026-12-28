@@ -29,7 +29,6 @@
     },
     "router_overrides": {
       "ast_cow_skip_cosmetic": true,
-      "compose_mode_k_threshold": 8,
       "context_reset_fill_threshold": 0.72,
       "router_sigreg_margin_threshold": 0.055
     }

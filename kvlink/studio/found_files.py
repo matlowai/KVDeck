@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 from kvlink.shown_name import shown_name
 from kvlink.studio import agent_room, full_card
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS
-from kvlink.studio.card_pages import Pages
+from kvlink.studio.card_pages import STATES_KEPT, Pages
 from kvlink.text_files import is_program
 
 SETTING = "load_found_files"
@@ -57,15 +57,17 @@ def one_by_one(hits: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return sorted(out, key=lambda h: -float(h.get("score") or 0.0)) if any("sections" in h for h in out) else out
 
 
-def pick(hits: Iterable[Mapping[str, Any]], loaded: Collection[str], tokens: int, pages: int, page: int = 64, state: int = 0) -> tuple[list[Wanted], int, list[str]]:
-    """(what to load, its tokens, the found files without room). `tokens`, `pages`: the room. What does not fit is passed over."""
+def pick(hits: Iterable[Mapping[str, Any]], loaded: Collection[str], tokens: int, pages: int, page: int = 64, state: int = 0, may_leave: int = 0) -> tuple[list[Wanted], int, list[str]]:
+    """(what to load, its tokens, the found files without room). `tokens`, `pages`: the room. What does not fit is passed over.
+    `may_leave`: for so many states the computer's memory has room, and the server sends them there by itself."""
     chosen, used, no_room = [], 0, []
     for h in hits:
         path, size = str(h["path"]), max(64, int(h.get("est_tokens") or 0))
         if path in loaded:
             continue
         text = 2 * -(-size // page)
-        need = Pages(text + state, text)  # as `full_card.Room.for_bricks` counts a file that is still to be stored
+        own = 0 if STATES_KEPT <= len(chosen) < STATES_KEPT + may_leave else state
+        need = Pages(text + own, text)  # as `full_card.Room.for_bricks` counts a file that is still to be stored
         if used + size > tokens or need > pages or need.card > Pages(pages).card:
             no_room.append(path)
             continue
@@ -87,7 +89,7 @@ def load_for(kernel: Any, question: str, view: Any, health: Mapping[str, Any], h
     t0 = time.perf_counter()
     out: dict[str, Any] = {"files": [], "parts": {}, "because": {}, "tokens": 0, "found": 0, "no_room": 0, "next": [], "further": 0, "not_read": [], "note": "", "search_ms": 0.0, "load_ms": 0.0}
     context = int(health.get("max_model_len") or 0)
-    room = full_card.Room(health.get("gpu_metrics") or {})
+    room = kernel.card(health.get("gpu_metrics") or {})
     if not context or not room.known:
         return {**out, "searched": False, "text": "No file was loaded for this question: the server does not say how much room it has."}
     here = list(kernel._files_on_card())
@@ -102,7 +104,7 @@ def load_for(kernel: Any, question: str, view: Any, health: Mapping[str, Any], h
     hits, note = res["hits"], str(res.get("note") or "")
     searched = time.perf_counter()
     loaded = kernel.loaded_files(view) | aside  # what had to leave a full card does not come back by a search
-    files, _, no_room = pick(in_order(one_by_one(hits), question), loaded, tokens, pages, room.page, room.state)
+    files, _, no_room = pick(in_order(one_by_one(hits), question), loaded, tokens, pages, room.page, room.state, room.may_leave)
     done = set(kernel.load_together([w.what for w in files], view, f"Loaded {len({w.path for w in files})} files for your question", FETCHED)) if files else set()
     got = [w for w in files if w.what in done]
     names = list(dict.fromkeys(w.path for w in got))

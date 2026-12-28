@@ -441,8 +441,9 @@ class TestDualCoreSessionRunner(unittest.TestCase):
                 self.assertIsNot(runner.kernel_a.agent_telemetry, runner.kernel_b.agent_telemetry)
                 self.assertAlmostEqual(runner.kernel_a.auto_router.sigreg_margin_threshold, 0.055)
                 self.assertAlmostEqual(runner.kernel_b.auto_router.sigreg_margin_threshold, 0.038)
-                self.assertEqual(runner.kernel_a.auto_router.compose_mode_k_threshold, 8)
-                self.assertEqual(runner.kernel_b.auto_router.compose_mode_k_threshold, 6)
+                # How files are joined is the workspace's own setting, whichever soul is there
+                self.assertEqual(runner.kernel_a.auto_router.compose_mode_k_threshold, 0)
+                self.assertEqual(runner.kernel_b.auto_router.compose_mode_k_threshold, 0)
 
                 # Mount identical read-only world bricks into both kernels (with SIGReg vectors for margin test)
                 old_src = "def compute_bound(x):\n    tmp = x * 2\n    return tmp\n"
@@ -634,7 +635,8 @@ class TestStudioHTTPAndMCPCoreEndpoints(unittest.TestCase):
                 self.assertTrue(r_load["ok"])
                 self.assertEqual(r_load["core_id"], "http_core_b")
                 self.assertEqual(kernel.active_memory_core.soul.soul_id, "exploratory_architect")
-                self.assertEqual(kernel.auto_router.compose_mode_k_threshold, 6)
+                self.assertAlmostEqual(kernel.auto_router.sigreg_margin_threshold, 0.038)
+                self.assertEqual(kernel.auto_router.compose_mode_k_threshold, 0)
 
                 # 5. POST /api/studio/core/diff
                 code, r_diff = _http("POST", "/api/studio/core/diff", {

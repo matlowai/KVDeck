@@ -941,7 +941,7 @@ class StudioKernel:
         # Seam 1 (Auto-Router v2) + Seam 2 (AST-CoW Watcher, 75% Context Lifecycle, Seam 3 Telemetry)
         self.auto_router = AutoRouterV2(
             enabled=bool(_cfg_vals.get("auto_router_enabled", True)),
-            compose_mode_k_threshold=int(_cfg_vals.get("compose_mode_k_threshold", 8)),
+            compose_mode_k_threshold=int(_cfg_vals.get("compose_mode_k_threshold", 0)),
             sigreg_margin_threshold=float(_cfg_vals.get("router_sigreg_margin_threshold", 0.047)),
         )
         self.auto_router.compose_setting = lambda: self.compose_setting()  # late: a copy of a folder follows the folder
@@ -3436,7 +3436,7 @@ class StudioKernel:
         """Live-sync Seam 1 Auto-Router v2 and Seam 2 Agentic Memory Gateway settings."""
         self.auto_router.update_settings(
             enabled=bool(vals.get("auto_router_enabled", True)),
-            compose_mode_k_threshold=int(vals.get("compose_mode_k_threshold", 8)),
+            compose_mode_k_threshold=int(vals.get("compose_mode_k_threshold", 0)),
             sigreg_margin_threshold=float(vals.get("router_sigreg_margin_threshold", 0.047)),
         )
         self.cow_tracker.set_skip_cosmetic(bool(vals.get("ast_cow_skip_cosmetic", True)))
@@ -3710,12 +3710,11 @@ class StudioKernel:
         if prev_core_id != core.core_id:
             self._stale_bleed_eval = None
         applied_overrides: dict[str, Any] = {}
+        not_applied: dict[str, str] = {}
         if apply_overrides:
             ov = core.soul.growth_policy.router_overrides or {}
-            if "compose_mode_k_threshold" in ov:
-                kt = int(ov["compose_mode_k_threshold"])
-                self.auto_router.update_settings(compose_mode_k_threshold=kt)
-                applied_overrides["compose_mode_k_threshold"] = kt
+            if "compose_mode_k_threshold" in ov:  # the three souls that come with KVDeck had one until December 28, 2026
+                not_applied["compose_mode_k_threshold"] = "How loaded files are joined is a setting of the workspace, not of a memory core."
             if "router_sigreg_margin_threshold" in ov:
                 sm = float(ov["router_sigreg_margin_threshold"])
                 self.auto_router.update_settings(sigreg_margin_threshold=sm)
@@ -3748,6 +3747,7 @@ class StudioKernel:
             "core_sha256": core.compute_core_sha256(),
             "parent_sha256": core.parent_sha256,
             "applied_overrides": applied_overrides,
+            **({"not_applied": not_applied} if not_applied else {}),
             "restored_hebbian_edges": restored_edges,
         }
 
@@ -7608,7 +7608,7 @@ class StudioKernel:
                 except OSError:
                     raise NotNow from None
             said = adapter.metrics()
-            room = full_card.Room(said)
+            room = self.card(said)
             if not room.known or said.get("flare_pending_requests") or int(said.get("flare_active_requests") or 0) > OnSave.MOST_BESIDE:
                 raise NotNow
             answer = room.for_answer(getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS))
@@ -8483,8 +8483,8 @@ class StudioKernel:
     def _mode_for(self, pieces: int, stripped: bool = False) -> str:
         """How the server joins so many pieces, slot 0 included. One rule for a question and for a file that is stored behind them.
 
-        Unstripped primer-conditioned <=2 bricks ([b0, f1]) stay naive_last (#376 Bug #2); 3..7 bricks (or RAM/NVMe-reloaded STRIPPED
-        bricks) use decay_blend; K >= compose_mode_k_threshold (default 8) switches automatically to jepa_gdn_ortho_sym_norm, all while
+        Unstripped primer-conditioned <=2 bricks ([b0, f1]) stay naive_last (#376 Bug #2); from 3 on (or with RAM/NVMe-reloaded STRIPPED
+        bricks) it is decay_blend, and jepa_gdn_ortho_sym_norm only from compose_mode_k_threshold on if somebody has set that, all while
         the workspace has not chosen a mode."""
         return select_compose_mode_for_k(
             pieces, k_threshold=int(self.config_store.get("compose_mode_k_threshold")), setting=self.compose_setting(), stripped=stripped,
@@ -8618,7 +8618,7 @@ class StudioKernel:
         except Exception:
             said = {}
         anew = [{**b, "residency": "TEXT_ONLY"} for b in (next_one, *unstored)]
-        return self.idle_work.may_begin(full_card.Room(said), anew, self.bus_revision)
+        return self.idle_work.may_begin(self.card(said), anew, self.bus_revision)
 
     def _try_old_lines_later(self) -> None:
         """Nothing was compiled, but a brick still stands behind a deleted line: it rests, or the compile failed. Then once
@@ -11032,6 +11032,10 @@ class StudioKernel:
             files = [b for b in self.active_bricks if _files_of(b) and b.get("tier") not in ("T0", "W0")]
         return [b for b in files if not b.get("lookalike") and (b.get("residency") == "VRAM_ACTIVE" or len(_format_brick_body(b)) >= 900)]
 
+    def card(self, said: Mapping[str, Any], more: int = 0) -> full_card.Room:
+        """The room for the loaded files, joined as this workspace joins them. `more`: so many come beside them."""
+        return full_card.Room(said, self._mode_for(len(self._files_on_card()) + 1 + more))
+
     @contextlib.contextmanager
     def room_for_question(
         self, key: Any, files: Collection[str], view: CallerView, said: Optional[Mapping[str, Any]] = None, answer: int = 0,
@@ -11112,7 +11116,7 @@ class StudioKernel:
         adapter = self.adapter
         if not self._asked.beside(key) or not isinstance(adapter, HeliosAdapter) or not self._adapter_holds_kv():
             return None
-        room = full_card.Room(adapter.metrics())
+        room = self.card(adapter.metrics(), len(back))
         if not room.known:
             return None
         with self._lock:
@@ -11175,7 +11179,7 @@ class StudioKernel:
             return True
         with self._room_lock:
             for again in (True, False):
-                room = full_card.Room(adapter.metrics())
+                room = self.card(adapter.metrics(), 1)
                 want = room.for_bricks([*self._files_on_card(), {"tokens": tokens}]) + room.for_answer(getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)) if room.known else 0
                 if not room.known or room.short(want) <= 0:
                     return True
@@ -11237,9 +11241,9 @@ class StudioKernel:
                 return must, want
 
             if again or refused and said is None:
-                room = full_card.settled(adapter.metrics, lambda room: room.short(needs(room)[1]))
+                room = full_card.settled(adapter.metrics, lambda room: room.short(needs(room)[1]), self._mode_for(len(loaded) + 1))
             else:
-                room = full_card.Room(adapter.metrics() if said is None else said)
+                room = self.card(adapter.metrics() if said is None else said)
             at_first = room
             if not room.known and not refused:
                 return False

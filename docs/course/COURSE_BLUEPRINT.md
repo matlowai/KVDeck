@@ -99,7 +99,7 @@ flowchart TD
   2. Why `naive_last` and `naive_zero` lose, and why `decay_blend` exhibits an **inverted-U peaking at `K=4`** ($0.65^7 \approx 0.049$ early-brick erasure + Marchenko-Pastur interference bulk!).
   3. **Ordered Gram-Schmidt (`jepa_gdn_ortho_norm`) vs. Order-Invariant Löwdin Symmetric Orthogonalization (`jepa_gdn_ortho_sym_norm`)**: reducing full `[L, H, D, D]` state orthogonalization to a tiny `K × K` per-head FP64 Gram matrix (`G[i,j] = <ΔS_i, ΔS_j>`) + exact Frobenius `norm_preserve` (`normR = 1.0`, fixing `√K` norm blowup!).
   4. **Systems Engineering:** Turning `104–339 ms` PCIe `DtoH/HtoD` round-trips into **`0.62 ms` (`K=4`) / `1.38 ms` (`K=8`)** via 3 zero-spill FP64 SM120 CUDA kernels (`gram → warp Jacobi solve → fused apply`) + `ManifestViewCache` LRU eviction under arena pressure.
-  5. **Production `K`-Regime Law:** `K <= 4 → decay_blend` (`74.1%` across `27×2`), `K >= 8 → jepa_gdn_ortho_sym_norm` (`+12.5pp`, `-51.6%` MeanGen, `-79.4%` MaxGen, `4.85 ms` live HTTP!).
+  5. **Production `K`-Regime Law:** `K <= 4 → decay_blend` (`74.1%` across `27×2`), `K >= 8 → jepa_gdn_ortho_sym_norm` (`+12.5pp`, `-51.6%` MeanGen, `-79.4%` MaxGen, `4.85 ms` live HTTP!). KVDeck itself uses `decay_blend` for every `K >= 3` since December 28, 2026 (`M02`).
 - **Lab Receipts (Wins & Kills):**
   - *Win:* `39×–83×` live HTTP mount speedup; `1.70×` arena LRU stress test (`0` HTTP `507`s); `Olmicro-2.7B` & `Qwen3.5-2B` cross-family validation.
   - *Honest Null:* **MRoPE Relevance Reordering (`day_gpu0_mrope_order`, `354` trials)** — the 4-task probe flip (`2/4 → 4/4`) did NOT generalize (`natural_order 68.5% > asc 64.8%`, `p=0.75`); keep `natural_order`!

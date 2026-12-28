@@ -46,7 +46,7 @@ from kvlink.model_settings import CODING, DIRECT, OWN_KEYS, THINKING, claude_tak
 from kvlink.refused_call import refused_call
 from kvlink.studio import at_once, mailbox, moves, stopping, too_long
 from kvlink.studio.brick_fronts import JoinedFront, LateText
-from kvlink.studio.card_pages import ON_ITS_WAY, ROOM, STORED_STATES, STORED_TEXT, where_text
+from kvlink.studio.card_pages import ON_ITS_WAY, ROOM, STATES_ELSEWHERE, STATES_LEAVE, STORED_STATES, STORED_TEXT, state_pages, where_text
 from kvlink.studio.chat_stream import HELD, LOST, QUIET, SILENT, ChatStream, says_no_room
 from kvlink.studio.cloud_lists import openrouters_limits, takes
 from kvlink.studio.cloud_models import (
@@ -78,7 +78,7 @@ from kvlink.studio.cloud_models import (
 # Hard Standing Order: 256k default output ceiling (64k absolute floor) for thinking/reasoning models
 MIN_THINKING_MAX_TOKENS: int = 65536
 DEFAULT_THINKING_MAX_TOKENS: int = 262144
-DEFAULT_COMPOSE_MODE_K_THRESHOLD: int = 8
+DEFAULT_COMPOSE_MODE_K_THRESHOLD: int = 0  # never: see `select_compose_mode_for_k`
 
 
 class BackendTier(str, Enum):
@@ -129,7 +129,7 @@ class BackendCapability:
 
 # The ways to mix the recurrent states of loaded files that a workspace can choose. One more way is one more line here.
 COMPOSE_MODES: dict[str, str] = {
-    "decay_blend": "the states of all files, the later ones weighing more",
+    "decay_blend": "the states of the first piece and the last files, the later ones weighing more",
     "jepa_gdn_ortho_sym_norm": "the states of all files, made independent of each other first",
 }
 AUTO_COMPOSE_MODE = "auto"  # nothing chosen: every place keeps its own rule
@@ -163,9 +163,13 @@ def select_compose_mode_for_k(
     2. Non-KV (`TEXT_API`) backends -> `"none"`; non-GDN pure-attention KV -> `"naive_last"`.
     3. GDN / Hybrid-Recurrent (`Helios` / `Qwen4-35B-A3B`):
        - `K <= 2` (primer-conditioned `[T0]`/`[T0, f1]` or single-brick agent log): `"naive_last"`
-       - `3 <= K < k_threshold` (default `3..7`): `"decay_blend"`
-       - `K >= k_threshold` (default `>= 8`): `"jepa_gdn_ortho_sym_norm"`; `k_threshold=None`: never
-       - more than `ORTHO_FILES_ON_THE_CARD` behind slot 0: `"decay_blend"` again
+       - `K >= 3`: `"decay_blend"`
+       - only if somebody has set a threshold: from there on `"jepa_gdn_ortho_sym_norm"`, and with more than
+         `ORTHO_FILES_ON_THE_CARD` behind slot 0 `"decay_blend"` again. `None` and 0: never
+
+    Until December 28, 2026 the threshold was 8. That way of joining needs the states of all files on the card. From 6 pieces on
+    a new server joins with the states of the first piece and of the last four, and answers were as good: 1,230 and 1,232 of 1,268
+    right with up to 16 pieces (-0.2 points, 95 % range -1.2 to +0.9).
 
     `setting` is what the workspace has chosen (`RuntimeConfigStore.compose_setting`). It counts wherever states are mixed:
     from 3 bricks on, or when a brick was parked without its state (`stripped`). Up to 2 bricks the last one has read the
@@ -185,7 +189,7 @@ def select_compose_mode_for_k(
         return str(setting)
     if fixed:
         return fixed
-    if k_threshold is not None and max(2, int(k_threshold)) <= eff_k <= ORTHO_FILES_ON_THE_CARD + 1:
+    if k_threshold and max(2, int(k_threshold)) <= eff_k <= ORTHO_FILES_ON_THE_CARD + 1:
         return "jepa_gdn_ortho_sym_norm"
     if eff_k <= 2 and not stripped:
         return "naive_last"
@@ -2507,7 +2511,11 @@ class HeliosAdapter:
             elif (now := (said.get("arena") or {}).get("obtainable_pages")) is not None:
                 out["flare_obtainable_kv_pages"] = int(now)  # as of this moment; in the metrics it can be one look old
             there = [r for r in rows.values() if r.get("tier", "vram") == "vram"]
-            out[STORED_TEXT], out[STORED_STATES] = sum(int(r.get("n_pages") or 0) for r in there), sum(not r.get("state_stripped") for r in there)
+            out[STORED_TEXT] = sum(int(r.get("n_pages") or 0) for r in there)
+            out[STORED_STATES] = sum(r["state_tier"] == "vram" if "state_tier" in r else not r.get("state_stripped") for r in there)
+            if "states_in_host_memory" in (said.get("arena") or {}):
+                out[STATES_ELSEWHERE] = [str(r["brick_id"]) for r in there if r.get("state_tier") == "ram"]
+                out[STATES_LEAVE] = int(out.get("flare_kvlink_ram_room_bytes") or 0) // (state_pages(out) * KV_BYTES_PER_PAGE)
         return out
 
     def has_room_for(self, tokens: int) -> bool:
@@ -3572,7 +3580,6 @@ class HeliosAdapter:
         # `/v1/kv/mount` synthetic checkpoints (`kvlink_checkpoint_id`) to eliminate page leaks & races.
         if brick_ids:
             ids_str = [str(bid) for bid in brick_ids]
-            # Unified 3-regime law: <=2 -> naive_last, 3..7 -> decay_blend, >=8 -> jepa_gdn_ortho_sym_norm
             eff_compose = select_compose_mode_for_k(len(ids_str), requested=compose_mode, is_gdn=True, native_kv_bricks=True)
             payload["kvlink_brick_ids"] = ids_str
             payload["kvlink_compose_mode"] = eff_compose

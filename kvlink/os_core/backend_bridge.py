@@ -725,7 +725,7 @@ class BackendBridge:
         k_threshold: int = DEFAULT_COMPOSE_MODE_K_THRESHOLD,
         last_stripped: bool = False,
     ) -> str:
-        """Unified 3-regime KV compose policy (`K<=2 -> naive_last`, `3<=K<8 -> decay_blend`, `K>=8 -> jepa_gdn_ortho_sym_norm`).
+        """How loaded pieces are joined (`K<=2 -> naive_last`, else `decay_blend`; see `select_compose_mode_for_k`).
 
         `last_stripped`: the last brick was parked without its recurrent state. The server refuses `naive_last` then (409),
         because that mode takes the state of the last brick, so `decay_blend` is used.

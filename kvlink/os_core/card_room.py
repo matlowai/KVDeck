@@ -189,7 +189,8 @@ class CardRoom:
                 want = must if again and room.others else want
             return must, want
 
-        room = full_card.settled(rt.adapter.metrics, lambda room: room.short(needs(room)[1])) if again or refused else full_card.Room(rt.adapter.metrics())
+        way = rt.compose_mode_for([""] * (len(files) + 1))  # the opening text is one piece more
+        room = full_card.settled(rt.adapter.metrics, lambda room: room.short(needs(room)[1]), way) if again or refused else full_card.Room(rt.adapter.metrics(), way)
         if not room.known and not refused:
             return False
         must, want = needs(room, others := bool(refused or still or again or lid) or self.joined != frozenset(b["helios_brick_id"] for b in loaded))
@@ -198,7 +199,7 @@ class CardRoom:
         if room.short(want) <= 0 and not refused:
             return False
         if (dropped := self._drop_old_versions()) and room.known:
-            room = full_card.Room(rt.adapter.metrics())
+            room = room.again(rt.adapter.metrics())
             if room.known and room.short(want) <= 0:
                 return True
         before, room = room, rt.neighbours.take(rt.adapter, want, room, at_least=int(refused > 0), mine=rt.on_server())

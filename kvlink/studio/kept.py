@@ -251,16 +251,16 @@ class Kept:
                     break
                 gone.append(h)
                 m = self.made.get(h)
-                gain += room.with_state(full_card.pages_of(m.brick, room.page) if m and room.page else 0)
+                gain += room.given_back({"helios_brick_id": h}, full_card.pages_of(m.brick, room.page) if m and room.page else 0)
                 short = room.short(want, gain) if room.known else 0
             self.drop(gone)
             at_least -= len(gone)
-            room = full_card.Room(k.adapter.metrics())
+            room = room.again(k.adapter.metrics())
         return room
 
     def gives(self, room: full_card.Room) -> Pages:
         """Pages that come free if all of it leaves, for one who asks how much can still be loaded."""
-        return sum((room.with_state(full_card.pages_of(m.brick, room.page) if (m := self.made.get(h)) else 0) for h in self.handles()), Pages())
+        return sum((room.given_back({"helios_brick_id": h}, full_card.pages_of(m.brick, room.page) if (m := self.made.get(h)) else 0) for h in self.handles()), Pages())
 
     def _states_short(self, room: full_card.Room) -> int:
         """Every brick takes one of the server's places for states too, and a request needs some."""
@@ -268,7 +268,7 @@ class Kept:
         if room.free_slots is None or room.free_slots >= spare:
             return 0  # the rest may be idle ones, which the server takes back by itself; the list tells
         rows = self._k.adapter.brick_rows() or {}
-        return sum(r.get("tier", "vram") == "vram" and not r.get("state_stripped") for r in rows.values()) - (room.slots - spare)
+        return sum(r.get("tier", "vram") == "vram" and r.get("state_tier", "vram") == "vram" and not r.get("state_stripped") for r in rows.values()) - (room.slots - spare)
 
     def for_all(self, room: full_card.Room) -> int:
         """Pages that stay free for the next question of anybody: its answer, and a copy of the text that is loaded. Of the text
@@ -285,7 +285,7 @@ class Kept:
         k = self._k
         if not self.handles():
             return
-        room = full_card.Room(k.adapter.metrics())
+        room = k.card(k.adapter.metrics())
         if room.known:
             with k._lock:
                 new = [{"tokens": b.get("tokens")} for b in k.active_bricks if b["id"] == brick_id]
@@ -335,7 +335,7 @@ class Kept:
         self.drop(handles if not self.on() else [h for h, good in self.may_stay(handles).items() if not good])
         if self.handles() and not k._syncs and k._room_lock.acquire(blocking=False):  # else somebody is making room just now
             try:
-                room = full_card.Room(k.adapter.metrics())
+                room = k.card(k.adapter.metrics())
                 if room.known:
                     want = self.for_all(room)
                     # Somebody at the server found no place for a state since the last look: half of it goes. With much more free
@@ -562,7 +562,7 @@ class Neighbours:
         """Room for our person: first what the dead have left, then what the living keep and nobody has loaded, the one unused for
         longest first. A living one sees with its next join that it is gone, and reads the file again when it comes back."""
         if (room.short(want) > 0 or at_least) and self.after_the_dead(adapter, all_of_it=True, mine=mine):
-            room = full_card.Room(adapter.metrics())
+            room = room.again(adapter.metrics())
             at_least = 0
         tried: set[str] = set()  # the server's numbers say what was gained, not what a note promised
         while room.known and room.short(want) > 0 or at_least:
@@ -579,7 +579,7 @@ class Neighbours:
                 break
             tried.update(gone)
             adapter.drop_now(None, gone)
-            room, at_least = full_card.Room(adapter.metrics()), 0
+            room, at_least = room.again(adapter.metrics()), 0
         return room
 
     def leaving(self, server: str, handles: Collection[str]) -> None:

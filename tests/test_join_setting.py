@@ -134,8 +134,7 @@ def test_every_place(tmp_path: Path, serve: Any, place: Any, bricks: int, settin
     engine, url = serve()
     sent, count, said = place(ws, url, engine)
     assert count == bricks if place in CHATS else count >= 3  # the agent packs small files together
-    before = ORTHO if place in CHATS and 8 <= bricks <= 33 else DECAY  # above it the server would work on the processor for seconds
-    assert sent == said == (setting or before)
+    assert sent == said == (setting or DECAY)
 
 
 @pytest.mark.parametrize("setting", [DECAY, ORTHO])
@@ -168,14 +167,14 @@ def test_a_change_counts_from_the_next_question_and_only_in_its_workspace(tmp_pa
         assert daemon.get_status()["compose_mode"] == daemon._prepare_flare_proxy_payload({"messages": ASK})["compose_mode"] == out[2]
         return out
 
-    assert modes() == [ORTHO] * 4
-    kernels[0].update_studio_config({"compose_mode": DECAY})
-    assert modes() == [DECAY, ORTHO, DECAY, ORTHO]
-    assert DECAY in runtimes[1].handle_slash_command(f"/bus join {DECAY}")["output"]
-    kernels[1].update_studio_config({"swarm_max_workers": 3})  # saving something else keeps what the chat has set
     assert modes() == [DECAY] * 4
-    kernels[0].update_studio_config({"compose_mode": "auto"})
+    kernels[0].update_studio_config({"compose_mode": ORTHO})
     assert modes() == [ORTHO, DECAY, ORTHO, DECAY]
+    assert ORTHO in runtimes[1].handle_slash_command(f"/bus join {ORTHO}")["output"]
+    kernels[1].update_studio_config({"swarm_max_workers": 3})  # saving something else keeps what the chat has set
+    assert modes() == [ORTHO] * 4
+    kernels[0].update_studio_config({"compose_mode": "auto"})
+    assert modes() == [DECAY, ORTHO, DECAY, ORTHO]
     for x in (*kernels, *runtimes):
         x.close()
 
@@ -243,8 +242,9 @@ def test_a_third_mode_is_one_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert select_compose_mode_for_k(9, setting=RuntimeConfigStore(workspace_config_path(tmp_path)).compose_setting()) == "third"
 
 
-def test_only_the_rule_has_an_upper_end() -> None:
-    assert [select_compose_mode_for_k(k) for k in (8, 33, 34, 95)] == [ORTHO, ORTHO, DECAY, DECAY]
+def test_only_a_threshold_has_an_upper_end() -> None:
+    assert [select_compose_mode_for_k(k) for k in (8, 33, 34, 95)] == [DECAY] * 4
+    assert [select_compose_mode_for_k(k, k_threshold=8) for k in (7, 8, 33, 34)] == [DECAY, ORTHO, ORTHO, DECAY]
     assert select_compose_mode_for_k(95, setting=ORTHO) == select_compose_mode_for_k(95, requested=ORTHO) == ORTHO  # who chose it gets it
     assert select_compose_mode_for_k(34, k_threshold=2) == select_compose_mode_for_k(34, k_threshold=None) == DECAY
 
@@ -290,7 +290,7 @@ def test_the_select_in_both_studios(tmp_path: Path) -> None:
       createSettingsModalController({ state: {} }).open("memory");
       await wait();
       out.v2 = picked(row.innerHTML);
-      out.shown = !row.hidden && row.innerHTML.includes("too close to call");
+      out.shown = !row.hidden && row.innerHTML.includes("last four");
       await heard.change({ target: { value: "auto" } });
       out.after = picked(row.innerHTML);
       out.sent = sent.slice();

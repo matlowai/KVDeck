@@ -269,7 +269,7 @@ class TestPiKillerUnification(unittest.TestCase):
         text_api = OpenAIFallbackAdapter(base_url="https://api.openai.com")
 
         for k in range(1, 17):
-            expected = "naive_last" if k <= 2 else ("decay_blend" if k <= 7 else "jepa_gdn_ortho_sym_norm")
+            expected = "naive_last" if k <= 2 else "decay_blend"
             self.assertEqual(router_select_compose_mode(k), expected, f"auto_router failed at K={k}")
             self.assertEqual(bridge_select_compose_mode(helios, k_bricks=k), expected, f"BackendBridge failed at K={k}")
             payload = helios.build_completion_payload(

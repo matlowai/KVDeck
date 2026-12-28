@@ -13,6 +13,11 @@ STATE_PAGES = 92  # what a stored file takes beside its text on Qwen4-35B, where
 ROOM = "kvdeck_room"  # the server's own count of what can be had at this moment, if it is new enough to count all of it
 ON_ITS_WAY = 'flare_kv_pages{holder="retiring"}'  # given back, but the card is not done with them yet. An older server leaves them out of what can be had
 STORED_TEXT, STORED_STATES = "kvdeck_stored_text", "kvdeck_stored_states"  # from the server's list of stored files, by whomever: pages, and how many
+# The files on the card whose states lie in the computer's memory, by handle. Only from a server that sends states there by itself:
+# it keeps those of the first piece and of the last four, and fetches another one when a question needs it.
+STATES_ELSEWHERE = "kvdeck_states_elsewhere"
+STATES_LEAVE = "kvdeck_states_may_leave"  # for so many more there is room
+STATES_KEPT = 5
 
 
 class Pages(int):

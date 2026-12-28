@@ -10,7 +10,7 @@ Exercises the complete multi-agent swarm lifecycle described in
      `max_tokens=262_144` standing ceiling + calibrated 4x25 rubric parsing.
   3. Step 2 physical-VRAM contract seam (`A9-Prod` relevance-gated `Keystone-AutoBoost` +
      `gamma_gdn=0.50` + `assert_bos_in_rest_slice()` BOS-in-R guard + `K=8`
-     `jepa_gdn_ortho_sym_norm` selection).
+     `decay_blend` selection).
   4. Step 3 `.kvcore/` superseding hard cascading tombstones (`100%` truth / `0%` stale
      bleed) + `Obstruction->Pivot` scar + `STC-SHY-30R` grounded-surprise firewall +
      `REALM` reconsolidation + SHY sleep homeostasis + SHA-256 checkpoint roundtrip +
@@ -232,7 +232,7 @@ class TestBantamFactoryIntegrationSmoke(unittest.TestCase):
             assert_bos_in_rest_slice(k_spans=(53, 512), r_spans=(0, 53), primer_len=53)
             with self.assertRaises(ValueError):
                 assert_bos_in_rest_slice(k_spans=(0, 512), r_spans=(512, 1024), primer_len=53)
-            self.assertEqual(select_compose_mode(8), "jepa_gdn_ortho_sym_norm")
+            self.assertEqual(select_compose_mode(8), "decay_blend")
 
             # ------------------------------------------------------------------
             # STEP 3: .kvcore/ Superseding Tombstones + STC-SHY-30R + REALM + decide_batch()

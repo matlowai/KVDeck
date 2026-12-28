@@ -226,8 +226,8 @@ class GrowthPolicy:
             self.router_overrides["context_reset_fill_threshold"] = round(ft, 6)
         if "compose_mode_k_threshold" in self.router_overrides:
             kt = int(self.router_overrides["compose_mode_k_threshold"])
-            if kt < 2:
-                raise ValueError(f"compose_mode_k_threshold must be >= 2 (got {kt!r})")
+            if kt < 2 and kt != 0:
+                raise ValueError(f"compose_mode_k_threshold must be >= 2, or 0 for never (got {kt!r})")
             self.router_overrides["compose_mode_k_threshold"] = kt
         if "router_sigreg_margin_threshold" in self.router_overrides:
             sm = float(self.router_overrides["router_sigreg_margin_threshold"])
@@ -362,7 +362,6 @@ SOUL_PRESETS: dict[str, SoulBasis] = {
             router_overrides={
                 "router_sigreg_margin_threshold": 0.055,
                 "context_reset_fill_threshold": 0.72,
-                "compose_mode_k_threshold": 8,
                 "ast_cow_skip_cosmetic": True,
             },
             lora_anchor={
@@ -401,7 +400,6 @@ SOUL_PRESETS: dict[str, SoulBasis] = {
             router_overrides={
                 "router_sigreg_margin_threshold": 0.038,
                 "context_reset_fill_threshold": 0.78,
-                "compose_mode_k_threshold": 6,
                 "ast_cow_skip_cosmetic": True,
             },
             lora_anchor={
@@ -431,7 +429,6 @@ SOUL_PRESETS: dict[str, SoulBasis] = {
             router_overrides={
                 "router_sigreg_margin_threshold": 0.047,
                 "context_reset_fill_threshold": 0.75,
-                "compose_mode_k_threshold": 8,
                 "ast_cow_skip_cosmetic": True,
             },
             lora_anchor=None,

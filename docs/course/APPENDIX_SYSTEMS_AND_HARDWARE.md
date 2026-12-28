@@ -66,7 +66,7 @@ flowchart LR
 | **Page Granularity** | `64` tok/page | `128` tok/page | `64` tok/page (default) |
 | **KV Bytes / Token** | **`10,880 B/tok`** (FP8 + BF16 `IDX_K`) | Bounded SWA + `10` Global (`global_head_dim=512`) | **`131,072 B/tok`** (`8B` BF16) / **`327,680 B/tok`** (`70B` BF16) |
 | **Relative KV Cost vs. Qwen4** | **`1.0×`** | Low at long $L$ (only `10` Global layers grow) | **`12.0×` (`8B` BF16)** / **`30.1×` (`70B` BF16)** |
-| **Multi-Brick Compose Law** | `K<=4 → decay_blend`; `K>=8 → jepa_gdn_ortho_sym_norm` | Pure KV concat + `D/2`-stride RoPE shift (`naive_last` no-op) | Pure KV concat + NeoX RoPE shift (`naive_last` no-op) |
+| **Multi-Brick Compose Law** | `K>=3 → decay_blend`; `jepa_gdn_ortho_sym_norm` if chosen | Pure KV concat + `D/2`-stride RoPE shift (`naive_last` no-op) | Pure KV concat + NeoX RoPE shift (`naive_last` no-op) |
 
 > **Critical Portability Warning (`Gemma-4`):** In [kvlink/arch/gemma4_hybrid.py](../../kvlink/arch/gemma4_hybrid.py#L10-L14), Gemma-4 global layers pair `x[p]` with `x[p + D//2]` (`D = 512`), NOT `x[p + R//2]`. Applying `StandardRoPEAdapter` (`[0:2R)`) silently corrupts every global layer! Always dispatch through `KVArchAdapter`.
 

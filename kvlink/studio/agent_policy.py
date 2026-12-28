@@ -49,7 +49,6 @@ from kvlink.studio import after_edit, asked_file
 from kvlink.studio.agent_room import FEW_CHARS, Room, as_file, sure
 from kvlink.studio.cloud_models import BrokeOff, shown_address
 from kvlink.studio.cut_note import cut_at_line, read_window
-from kvlink.studio.card_pages import Pages
 from kvlink.studio.full_card import Room as CardRoom, Turn, left_out_text, named_in, pages_of, put_aside_line
 from kvlink.studio.coding_tools import (
     COMMAND_MAX_CHARS,
@@ -2156,10 +2155,7 @@ class KVOSPolicy:
         # #376 Bug #2 client-side guard: unstripped primer-conditioned [b0, f1] (len <= 2) already holds
         # exact GDN(b0 + f1) -> use naive_last; use decay_blend when >= 3 bricks OR a reloaded brick is STRIPPED.
         has_stripped = any(came_without_state(b) for b in mounted_bricks)
-        setting = getattr(self.kernel, "compose_setting", None)  # what the workspace has chosen
-        eff_compose_mode = select_compose_mode_for_k(
-            len(brick_ids), k_threshold=None, stripped=has_stripped, setting=setting() if callable(setting) else None
-        )
+        eff_compose_mode = self._way(len(brick_ids), has_stripped)
         # #376 Bug #1 visibility: flag when tail_tokens >= brick_tokens on tail_only calls.
         tail_exceeds_bricks = bool(brick_tokens > 0 and tail_tokens >= brick_tokens)
 
@@ -2184,6 +2180,11 @@ class KVOSPolicy:
             kept_at=kept_at,
         )
 
+    def _way(self, pieces: int, stripped: bool = False) -> str:
+        """How so many pieces are joined, the opening text included."""
+        setting = getattr(self.kernel, "compose_setting", None)  # what the workspace has chosen
+        return select_compose_mode_for_k(pieces, k_threshold=None, stripped=stripped, setting=setting() if callable(setting) else None)
+
     def _loaded_bricks(self) -> list[dict[str, Any]]:
         return [
             b for b in list(getattr(self.kernel, "active_bricks", []) or [])
@@ -2203,23 +2204,20 @@ class KVOSPolicy:
         if not getattr(self.kernel.adapter, "supports_kv_bricks", False):
             return tokens, 0, 0, 1
         said = self.kernel._get_engine_metrics()
-        room = CardRoom(said)
+        room = CardRoom(said, self._way(len(bricks) + 1))
         if not room.known:
             return None
-        need = room.for_answer(self.output_floor) + Pages()
-        for b in bricks:
-            pages = pages_of(b, room.page)
-            need += pages  # the server may lay a copy of every file in line for the request
-            if not b.get("helios_brick_id"):
-                need += room.with_state(pages)  # still to be compiled
+        need = room.for_answer(self.output_floor) + room.for_bricks(bricks)
         for b in self._replaced:  # the server holds them until the groups are compiled, and lets go of them then
-            need -= room.with_state(pages_of(b, room.page))
+            need -= room.given_back(b, pages_of(b, room.page))
         if room.short(need) > 0 and hasattr(self.kernel, "free_for"):  # what nobody has loaded goes first
             self.kernel.free_for(need)
-            room = CardRoom(self.kernel._get_engine_metrics())
+            room = room.again(self.kernel._get_engine_metrics())
         left = room.free - need
-        # where the card alone is short, a state that leaves the computer's memory gives nothing
-        return tokens, room.short(need), room.state if left <= left.card else 0, room.page
+        # Where the card alone is short, a state that leaves the computer's memory gives nothing. With a server that keeps the states
+        # of most files there by itself, a file gives back its text, unless all states are read.
+        with_state = left <= left.card and (room.reads_all or not (room.may_leave or room.elsewhere))
+        return tokens, room.short(need), room.state if with_state else 0, room.page
 
     def make_room(self) -> Iterator[dict[str, Any]]:
         """Put files aside, one at a time, until the rest fits. Yields what was done."""

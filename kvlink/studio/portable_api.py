@@ -1056,7 +1056,7 @@ def compute_effective_config(
         select_compose_mode_for_k(
             max(1, k_active),
             requested=str(req_compose) if req.get("compose_mode") else None,
-            k_threshold=int(stored_vals.get("compose_mode_k_threshold", 8) or 8),
+            k_threshold=int(stored_vals.get("compose_mode_k_threshold") or 0),
             is_gdn=bool(bcap.supports_cuda_gdn_ortho),
             native_kv_bricks=compose_supported,
             setting=stored_vals.get("compose_mode"),

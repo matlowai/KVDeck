@@ -6,7 +6,7 @@
 
 | Engine | Files stored and joined | Last tested by us |
 |---|---|---|
-| [Flare, our fork](#flare) | **Yes** | December 28, 2026, real model, RTX PRO 6000 Blackwell and Max-Q. Version: `19c264e9`. Most speed tests on our pages used `1e61ea8d`. KVDeck's setting “Read only what has changed” needs it |
+| [Flare, our fork](#flare) | **Yes** | December 28, 2026, real model, RTX PRO 6000 Blackwell and Max-Q. Version: `950dfe51`. Most speed tests on our pages used `1e61ea8d`. KVDeck's setting “Read only what has changed” needs it |
 | [PyTorch](#pytorch) | Yes | early December, small models. On December 25, 2026 only whether it runs, with `transformers` 5.19 |
 | [llama.cpp, our patch](#llamacpp) | Yes, tested with the old rule only | early December, real models, RTX PRO 6000 Blackwell. Version: the patch fits release `b13642` |
 | [vLLM](#vllm) | Not public | December 23, small model with random weights, RTX 5090. Version: 0.36.0rc1, unpatched |

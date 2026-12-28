@@ -7,6 +7,7 @@ in the Studio UI from `schema`, and translated into exact Flare CLI flags via
 """
 from __future__ import annotations
 
+import functools
 import json
 import math
 import os
@@ -491,13 +492,16 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
     ConfigField(
         key="compose_mode_k_threshold",
         group="router",
-        label="Auto K-Regime JEPA-Ortho Threshold",
+        label="Join with jepa_gdn_ortho_sym_norm from so many bricks on",
         kind="int",
         default=DEFAULT_COMPOSE_MODE_K_THRESHOLD,
-        min_value=2,
+        min_value=0,
         max_value=32,
         unit="bricks",
-        description="Brick count threshold K at which Auto-Router switches from decay_blend (K<=4) to jepa_gdn_ortho_sym_norm (K>=8).",
+        description=(
+            "Only for Studio's chat. 0, the default: never, decay_blend is used from 3 bricks on. Any other number: from there on, "
+            "up to 33 bricks, jepa_gdn_ortho_sym_norm. It needs the states of all files on the card, about 70 MiB each."
+        ),
     ),
     ConfigField(
         key="ast_cow_skip_cosmetic",
@@ -614,10 +618,10 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         default=AUTO_COMPOSE_MODE,
         choices=(AUTO_COMPOSE_MODE, *COMPOSE_MODES),
         description=(
-            "auto: chats change from decay_blend to jepa_gdn_ortho_sym_norm at 8 loaded bricks and back at 34, because the server "
-            "needs seconds for the second one from there on. Studio's coding agent always uses "
-            "decay_blend. With 9 and 17 bricks decay_blend got 778 and jepa_gdn_ortho_sym_norm 763 of 1,120 answers right "
-            "(one seed set, one model), and with 33 to 92 bricks 581 and 585 of 625: too close to call."
+            "auto: decay_blend from 3 loaded bricks on. From 6 on a newer Flare reads only the states of the first brick and of the "
+            "last four for it and keeps the others in the computer's memory. With up to 16 bricks that got 1,230 of 1,268 answers "
+            "right, and the way before it, which changed to jepa_gdn_ortho_sym_norm at 8 bricks, 1,232 (one model). "
+            "jepa_gdn_ortho_sym_norm needs the states of all files on the card, and seconds from 34 bricks on."
         ),
     ),
     ConfigField(
@@ -915,7 +919,9 @@ CONFIG_PRESETS: dict[str, dict[str, Any]] = {
         "description": (
             "Candidate Flare H7 CUDA JEPA-GDN-Ortho compose preset "
             f"({CANDIDATE_FLARE_JEPA_ORTHO_BIN}): "
-            "C8 MTP=7 RAM-PLE 84G, 256k default output, Auto-Router v2 + K>=8 jepa_gdn_ortho_sym_norm."
+            "C8 MTP=7 RAM-PLE 84G, 256k default output, Auto-Router v2. Studio's chat joins 8 to 33 bricks with "
+            "jepa_gdn_ortho_sym_norm then, and the running states of all files stay on the card, about 70 MiB each. "
+            "That stays set when you choose another preset: 0 in the setting for it ends it."
         ),
         "values": {
             "default_max_tokens": 262144,
@@ -1092,12 +1098,21 @@ def workspace_config_path(workspace_root: str | Path, state_dir: Optional[str | 
     return Path(home) / f"config_{name_of(root, Path(home))}.json"
 
 
+@functools.lru_cache(maxsize=None)
+def _say_once(text: str) -> None:
+    print(text, file=sys.stderr, flush=True)
+
+
 class RuntimeConfigStore:
     """Validated, JSON-persisted single-source-of-truth config store for Studio & runners."""
 
     # The mode is kept in the file under a key of its own. Studio used to write its former default into `compose_mode` with
     # every other setting, though nothing followed it, so that value says nothing about what the user wants.
     _COMPOSE_KEY = "workspace_compose_mode"
+
+    # In a settings file: the default for `compose_mode_k_threshold` of the KVDeck that wrote it. Until December 28, 2026 it was 8 and
+    # was written with all others, so an 8 in a file without this mark is no choice. Any other number is one.
+    _THRESHOLD_MARK = "compose_mode_k_threshold_default"
 
     # What the person has set for one model: {model: {"temperature": 0.0}}. A model that is not named here runs with its
     # maker's numbers (`kvlink.model_settings`).
@@ -1226,10 +1241,13 @@ class RuntimeConfigStore:
                 continue
             if field.key == "loop_breaker_mode" and chosen_brake(raw) is None:
                 continue
+            if field.key == "compose_mode_k_threshold" and v == 8 and self._THRESHOLD_MARK not in raw:
+                continue
             try:
                 self._values[field.key] = field.validate(v)
-            except ValueError:
-                pass
+            except ValueError as e:
+                if field.key == "compose_mode_k_threshold":  # somebody has typed it into the file
+                    _say_once(f"[kvdeck] {e}, so {field.default} is used.")
 
     def _save(self) -> None:
         if self._path is None:
@@ -1238,6 +1256,7 @@ class RuntimeConfigStore:
         tmp = self._path.with_suffix(self._path.suffix + ".tmp")
         kept = {k: v for k, v in self._values.items() if k != "compose_mode"}
         kept[self._COMPOSE_KEY] = self._values["compose_mode"]
+        kept[self._THRESHOLD_MARK] = DEFAULT_COMPOSE_MODE_K_THRESHOLD
         kept[self._OWN_KEY], kept[self._NEVER_KEY] = self._own, self._never
         kept[BRAKE_MARK] = DEFAULT_LOOP_BREAKER_MODE
         tmp.write_text(json.dumps(kept, indent=2, sort_keys=True) + "\n", encoding="utf-8")
