@@ -153,7 +153,7 @@ def test_what_the_question_names_goes_along_and_pinned_files_leave_last(studio, 
 
 def test_the_model_is_told_and_can_have_a_file_all_the_same(studio, server) -> None:
     k = studio()
-    ask(k, "How are saves stored?")
+    ask(k, "How are saves stored?", tools=True)
     aside = next(line for line in server.taken[-1]["messages"][-1]["content"].split("\n") if line.startswith("PUT ASIDE"))
     out = min(set(range(24)) - there(server.taken[-1]))
     assert f"f{out}.py" in aside and "read_workspace_file" in aside

@@ -29,7 +29,8 @@ class CardFullError(ServerBusyError):
 
 
 def put_aside_line(names: list[str], reader: str = "read_file") -> str:
-    return PUT_ASIDE.replace("read_file", reader) + "; ".join(map(shown_name, names[-MOST_NAMES:])) + (f"; and {len(names) - MOST_NAMES} more" if len(names) > MOST_NAMES else "")
+    """`reader` empty: the model has no tools for this answer, so none is named."""
+    return (PUT_ASIDE.replace("read_file", reader) if reader else PUT_ASIDE.replace("; read_file shows one again", "")) + "; ".join(map(shown_name, names[-MOST_NAMES:])) + (f"; and {len(names) - MOST_NAMES} more" if len(names) > MOST_NAMES else "")
 
 
 def left_out_text(names: Sequence[str]) -> str:

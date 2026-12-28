@@ -136,10 +136,13 @@ def load_for(kernel: Any, question: str, view: Any, health: Mapping[str, Any], h
 
 
 def the_project(name: str, files: int, shown: int, search: str, read: str) -> str:
-    """Without this line a model that sees no file says that there is none, or that something does not exist, and does not look."""
+    """Without this line a model that sees no file says that there is none, or that something does not exist, and does not look.
+    `read` empty: it has no tools for this answer. Told to look all the same, it wrote its search down in place of the answer."""
     has = f"PROJECT: the folder {shown_name(name)} with {files:,} files. "
     if shown >= files:
         return has + "All of them are in front of you."
+    if not read:
+        return has + (f"Only {shown:,} of them are in front of you" if shown else "None of them is in front of you") + ", and you cannot open others for this answer."
     now = f"Only {shown:,} of them are in front of you; {search} finds the others" if shown else f"None of them is in front of you yet; {search} finds them"
     return has + now + f" and {read} shows them. Look there before you say that something is not there."
 
@@ -151,12 +154,12 @@ def for_the_model(found: Mapping[str, Any], loaded: Collection[str], read: str =
     lines = []
     if parts := {n: p for n, p in (found.get("parts") or {}).items() if n in loaded}:
         lines.append(
-            f"LOADED IN PART (long files: only these lines are in front of you, counted when they were loaded; {read} shows the others): "
+            f"LOADED IN PART (long files: only these lines are in front of you, counted when they were loaded{f'; {read} shows the others' if read else ''}): "
             + "; ".join(f"{shown_name(n)} lines {', '.join(f'{a}-{b}' for a, b in p)}" for n, p in parts.items())
         )
     if names := [n for n in found["next"] if n not in loaded]:
         lines.append(
-            f"FOUND, NOT LOADED (the search found them for the first question, there was no room; you cannot see them now, {read} shows one), best first: "
+            f"FOUND, NOT LOADED (the search found them for the first question, there was no room; you cannot see them now{f', {read} shows one' if read else ''}), best first: "
             + "; ".join(map(shown_name, names)) + (f"; and {found['further']} more, further down" if found["further"] else "")
         )
     if names := [n for n in found["not_read"] if n not in loaded]:

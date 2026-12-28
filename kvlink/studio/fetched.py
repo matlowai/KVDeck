@@ -205,6 +205,6 @@ def tokens_of(calls: Iterable[Mapping[str, Any]]) -> int:
     return sum(int(r.get("tokens") or 0) for r in done if r.get("new"))
 
 
-def ready_line(names: Sequence[str]) -> str:
+def ready_line(names: Sequence[str], tools: bool = True) -> str:
     more = f"; and {len(names) - NAMES} more" if len(names) > NAMES else ""
-    return "READ BEFORE, NOT IN FRONT OF YOU NOW (read one again and it is there at once): " + "; ".join(map(shown_name, names[-NAMES:])) + more
+    return f"READ BEFORE, NOT IN FRONT OF YOU NOW{' (read one again and it is there at once)' if tools else ''}: " + "; ".join(map(shown_name, names[-NAMES:])) + more

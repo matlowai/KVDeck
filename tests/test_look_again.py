@@ -14,7 +14,7 @@ import pytest
 
 import test_unsaved_text
 
-from kvlink.studio import cloud_chat, second_look
+from kvlink.studio import cloud_chat, fetched, found_files, full_card, second_look
 from kvlink.studio.kernel import StudioKernel
 from test_cut_from_editor import web  # noqa: F401
 from test_model_choice import CHOICES, COUNTED, ask, everything, far, near, studio  # noqa: F401
@@ -54,6 +54,34 @@ def test_two_calls_in_the_measured_words_and_both_versions_stay(studio: Studio, 
     assert restored["assistant"] == "It rains." and restored["receipt"]["second_look"]["texts"] == ["It rains.", SECOND]
     again.time_machine.close()
     assert choose(1)["turn"]["assistant"] == SECOND and not studio.post("/api/studio/chat/look_again/choose", {"turn_id": "x"})["ok"]
+
+
+NAMES = ("mem.search", "catalog.query", "kv.update_memory", "kv.commit_turn", "workspace_file", "read_file", "Look there", "read one")
+
+
+def test_no_tool_is_named_to_a_model_that_has_none(studio: Studio, near: Model) -> None:  # noqa: F811
+    """It was told to look with `mem.search` first, wrote that down in place of the text, and that was kept as the second version (Dec 28, 2026)."""
+    (studio.workspace / "one.md").write_text("A line.\n")
+    turn = wrote(studio, near)
+    assert look(studio, {"turn_id": turn}).end()["ok"]
+    answer, *looks = ("\n".join(text for _, text in in_words(a)) for a in near.asked)
+    assert "mem.search finds" in answer and "Look there before you say" in answer and len(looks) == 2
+    for said in looks:
+        assert "PROJECT: the folder" in said and "you cannot open others for this answer" in said, said
+        assert not [n for n in NAMES if n in said], said
+
+
+def test_every_line_of_the_table_without_tools(studio: Studio) -> None:  # noqa: F811
+    k = studio.kernel
+    found = {"searched": True, "parts": {"a.md": [(1, 9)]}, "next": ["b.md"], "further": 0, "not_read": ["c.md"], "found": 3, "note": ""}
+    lines = [
+        found_files.the_project("p", 9, 0, "", ""), found_files.the_project("p", 9, 2, "", ""), found_files.for_the_model(found, {"a.md"}, ""),
+        fetched.ready_line(["d.md"], False), full_card.put_aside_line(["e.md"], ""), k._build_live_os_memory_table(k.model_view(), [], False),
+    ]
+    assert not [(n, line) for n in NAMES for line in lines if n in line] and "Only 2 of them are in front of you" in lines[1]
+    assert all(f in "\n".join(lines) for f in ("a.md lines 1-9", "b.md", "c.md", "d.md", "e.md"))
+    with_tools = [found_files.the_project("p", 9, 2, "mem.search", "read_file"), found_files.for_the_model(found, {"a.md"}), fetched.ready_line(["d.md"]), full_card.put_aside_line(["e.md"])]
+    assert [any(n in line for n in NAMES) for line in with_tools] == [True] * 4
 
 
 @pytest.mark.parametrize("who", CHOICES)

@@ -9252,10 +9252,11 @@ class StudioKernel:
         self._found_for[tid] = by_search.load_for(self, question, view, health, how)
         return self._found_for[tid]
 
-    def _build_live_os_memory_table(self, eff_view: CallerView, active: Sequence[Mapping[str, Any]]) -> str:
+    def _build_live_os_memory_table(self, eff_view: CallerView, active: Sequence[Mapping[str, Any]], tools: bool = True) -> str:
         """What is loaded, what is not, and the notes, in words that a model knows without being told. Stands behind the stored files.
 
-        `active`: the loaded bricks that this view may see, without the map of names."""
+        `active`: the loaded bricks that this view may see, without the map of names. `tools`: without them it names none, and
+        does not tell the model to look for something."""
         with self._lock:
             vault = self.filter_bricks_for_view(list(self.vault_bricks.values()), eff_view, include_auto_t0=False)
         ram_warm = [b for b in vault if b.get("residency") in ("RAM_WARM", "NVME_COLD")]
@@ -9276,24 +9277,24 @@ class StudioKernel:
             for b in vault if b.get("kind") != "tool_output" and not b.get("aside") and not b.get("fetched")
         ]
         if ready := [str(b["file"]) for b in vault if b.get("fetched") and b.get("file") and not b.get("aside")]:
-            lines.append(fetched.ready_line(ready))
+            lines.append(fetched.ready_line(ready, tools))
         if gone:
             lines.append(
                 "TAKEN_OUT (not in your context, their text cannot be read now; earlier replies about them may be out of date): "
                 + "; ".join(map(shown_name, gone[-24:])) + (f"; and {len(gone) - 24} more, taken out earlier" if len(gone) > 24 else "")
             )
         if aside := self.files_aside(eff_view):
-            lines.append(full_card.put_aside_line(aside))
-        lines += self.about_the_project(eff_view, str(getattr(self._chat_ctx, "thread_id", None)), {f for b in active for f in _files_of(b)})[0]
+            lines.append(full_card.put_aside_line(aside, *(() if tools else ("",))))
+        lines += self.about_the_project(eff_view, str(getattr(self._chat_ctx, "thread_id", None)), {f for b in active for f in _files_of(b)}, *(() if tools else ("", "")))[0]
         if ram_warm:
             rw_items = [
                 f"{b['id']} ({shown_name(b.get('file') or b.get('title'))}, {int(b.get('tokens') or 0)} tokens)"
                 for b in ram_warm
             ]
-            lines.append("PUT AWAY (not in front of you; read one and it is there at once): " + "; ".join(rw_items))
+            lines.append(f"PUT AWAY (not in front of you{'; read one and it is there at once' if tools else ''}): " + "; ".join(rw_items))
         lines.append(
-            f"NOTES OF THIS CONVERSATION (the W0 board): revision {self.working_memory.revision}, {self.working_memory.snapshot()['tokens']} tokens. "
-            "Tools: mem.search | catalog.query | kv.update_memory(ops) | kv.commit_turn(turn_summary, keep_facts, ruled_out, open_questions, brick_ops)"
+            f"NOTES OF THIS CONVERSATION (the W0 board): revision {self.working_memory.revision}, {self.working_memory.snapshot()['tokens']} tokens."
+            + (" Tools: mem.search | catalog.query | kv.update_memory(ops) | kv.commit_turn(turn_summary, keep_facts, ruled_out, open_questions, brick_ops)" if tools else "")
         )
         return "\n".join(lines) + "\n\n"
 
@@ -16507,9 +16508,9 @@ class StudioKernel:
         hist_section = f"\n### ACTIVE CONVERSATION TAIL (Non-Paged Turns)\n{conversation.in_words(active_turns)}\n" if active_turns else ""
         tools_section = self._build_tools_prompt_block() if enable_tools else ""
 
-        os_table = self._build_live_os_memory_table(eff_view, [b for b in cur_bricks if not self._is_auto_anchor(b)])
+        os_table = self._build_live_os_memory_table(eff_view, [b for b in cur_bricks if not self._is_auto_anchor(b)], enable_tools)
         if names := [str(f) for b in no_room for f in too_long.files_of(b)]:
-            os_table = f"{os_table.rstrip()}\n{full_card.put_aside_line(names, 'read_workspace_file')}\n\n"
+            os_table = f"{os_table.rstrip()}\n{full_card.put_aside_line(names, 'read_workspace_file' if enable_tools else '')}\n\n"
         # Right before the question: a brick remembers the order it was compiled in, this says the order now.
         names = [
             str(b.get("title") if b.get("kind") == "subdoc" else b.get("file") or b.get("title") or b["id"])
