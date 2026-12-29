@@ -770,6 +770,7 @@ class StudioKernel:
         self._turns: tuple[int, Counter[str]] = (-1, Counter())  # state of the deck, and how often each brick had its turn there
         self._no_use: tuple[int, set[str]] = (-1, set())  # state of the deck, and bricks that a new compile did not help there
         self._compile_again: Optional[str] = None  # the brick that gets a new front in the next sync
+        self.before_storing: Optional[Callable[[str], None]] = None  # hears of each file that the model server reads before it answers
         self.idle_work = idle_work.IdleWork()  # what was stored again while nobody asked, and whether there was room for it
         self._repairs: dict[str, list[float]] = {}  # brick id -> when it was compiled again, by the running clock
         self._asked_in_a_row = 0  # questions since the last repair, while files wait for one
@@ -7744,7 +7745,7 @@ class StudioKernel:
             self._save_persisted_vault()
             self.emit("state_sync", {"reason": "files_changed_on_disk", "bus_revision": self.bus_revision})
         for line in lines:
-            self.emit("notice", {"text": line, "quiet": True})
+            self.emit("notice", {"text": line, "quiet": True, "from_disk": True})
         return lines
 
     def _not_by_an_agent(self, changed: Collection[str]) -> list[str]:
@@ -11662,6 +11663,8 @@ class StudioKernel:
                     t_ex = time.perf_counter()
                     extract = plan.extract if plan else self.adapter.extract_brick
                     stopping.check()
+                    if self.before_storing is not None and not ahead and prev_key != cur_key and b.get("tier") != "T0":
+                        self.before_storing(str(b.get("file") or b.get("title") or b["id"]))
                     try:
                         info = extract(
                             brick_id=b["id"],

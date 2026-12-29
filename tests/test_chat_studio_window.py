@@ -1,4 +1,4 @@
-"""The window of `kvdeck chat` with Studio's agent behind it (`KVDECK_CHAT_AGENT=studio`). Real kernel and tools, a pretended model."""
+"""The window of `kvdeck chat` with Studio's agent behind it . Real kernel and tools, a pretended model."""
 from __future__ import annotations
 
 import io
@@ -21,11 +21,6 @@ from kvlink.studio.config_registry import RuntimeConfigStore, workspace_config_p
 
 from test_chat_studio_agent import CODE, KEY, REPAIR, ask, call, page, ws  # noqa: F401
 from test_terminal_conversation import Texts, texts  # noqa: F401
-
-
-@pytest.fixture(autouse=True)
-def studios(ws: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    monkeypatch.setenv("KVDECK_CHAT_AGENT", "studio")
 
 
 def window(ws: Path, server: Any, *lines: str, more: tuple[str, ...] = ()) -> str:  # noqa: F811
@@ -58,12 +53,6 @@ def test_c_goes_on_from_the_window_and_into_it(ws: Path, texts: Texts) -> None: 
     assert ask(ws, texts, "-c", "Two")[0] == 0 and "FROM-THE-WINDOW" in json.dumps(texts.asked[1])
     said = window(ws, texts, "/bus", "Three", more=("-c",))
     assert "FROM-A-QUESTION" in json.dumps(texts.asked[2]) and "calc.py" in said and "return a - b" in json.dumps(texts.asked[2])
-
-
-def test_without_the_switch_it_is_the_older_agent(ws: Path, texts: Texts, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    monkeypatch.delenv("KVDECK_CHAT_AGENT")
-    window(ws, texts, "Go")
-    assert "grep_code" not in json.dumps(texts.asked)
 
 
 @pytest.mark.parametrize("said, runs", [(["y", "y"], [True, True]), (["n", "y"], [False, True]), (["a"], [True, True]), ([], [False, False])])

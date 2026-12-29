@@ -23,7 +23,8 @@ LEFT = "Forgotten in another KVDeck, so no longer loaded here: s.txt. Load it by
 
 
 @pytest.fixture()
-def both(tmp_path: Path, serve: Any) -> Any:  # noqa: F811
+def both(tmp_path: Path, serve: Any, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: F811
+    monkeypatch.setenv("KVDECK_CHAT_AGENT", "old")  # Studio and the older window: two programs with notes and conversations of their own
     ws = tmp_path / "ws"
     ws.mkdir()
     for name, text in (("a.txt", "The river is long."), ("s.txt", SECRET)):

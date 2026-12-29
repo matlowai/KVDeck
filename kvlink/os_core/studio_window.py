@@ -1,4 +1,4 @@
-"""The window of `kvdeck chat` in front of Studio's coding agent. So far only with `KVDECK_CHAT_AGENT=studio`.
+"""The window of `kvdeck chat` in front of Studio's coding agent. With `KVDECK_CHAT_AGENT=old` it has the older one.
 
 The screen is the usual one (`tui.KVDeckTUI`). Behind it stands one `StudioAgent` for all questions of the window, so they are one conversation
 of Studio's, with its files. The person sits here, so rights are those of the page: writes and commands go by the person's settings, and what
@@ -31,6 +31,7 @@ from kvlink.talk_place import TalkPlace
 from .backend_bridge import resolve_model_id
 from . import changes_shown, load_in_chat
 from .backend_discovery import backend_error_message, model_at_home
+from .discovery import discover_prompt_templates, expand_prompt_template, load_skill_body
 from .runtime import KVOSRuntime
 from .studio_agent import SWITCH, StudioAgent
 
@@ -49,7 +50,9 @@ COMMANDS = (
     ("/settings [NAME on|off]", "show or change a setting; /settings commands ask|auto: whether the agent asks before each command"),
     ("/quit", "end"),
 )
-ELSEWHERE = f"is not in this window yet. The older agent has it: start kvdeck chat without {SWITCH}=studio"
+ELSEWHERE = f"is not in this window yet. The older agent has it: start {SWITCH}=old kvdeck chat"
+IS_NEW = (f"New: this window has the coding agent of KVDeck Studio, which answers single questions already. "
+          f"Conversations from before: kvdeck chat -c goes on with the last one. The agent from before: {SWITCH}=old kvdeck chat")
 OF_THE_OLDER = frozenset((  # `KVOSRuntime.handle_slash_command`
     "soul wrap rewind ask status mcp check canary core tree fork switch bookmark diff-branch gc ast-mount yoink notes reload-brick back reload compact compact-auto watch"
 ).split())
@@ -72,6 +75,7 @@ class StudioWindow(StudioAgent):
     """Has what `KVDeckTUI` needs of a `KVOSRuntime`."""
 
     agent_loop = None
+    is_new = False  # the person knows the window with the older agent only
     own_commands = True  # every command but those of the screen comes here
     after_a_stop = "Stopped. What was done until then stays, and is in the conversation."
 
@@ -127,7 +131,7 @@ class StudioWindow(StudioAgent):
             f"It {'asks before it runs a command' if asks else 'runs commands without asking, unless one can do harm outside of the project'}.",
             f"/diff shows what an answer changed, /undo takes it back.{'' if asks else ' /settings commands ask: you are asked before each command.'}",
         ]
-        return [*new, "Type a question. /help shows every command, Ctrl-C stops an answer, /quit ends."]
+        return [*new, *([IS_NEW] if self.is_new else []), "Type a question. /help shows every command, Ctrl-C stops an answer, /quit ends."]
 
     def abort(self) -> None:
         """`run_agent_loop` has ended the answer itself."""
@@ -207,16 +211,41 @@ class StudioWindow(StudioAgent):
         name, _, arg = line.strip().removeprefix("/").partition(" ")
         name = SAME.get(name.lower(), name)
         do = getattr(self, f"_do_{name.lower()}", None)
+        if do is None and (own := self._own_command(name.lower(), arg.strip())) is not None:
+            return own
         if do is None:
             return {"ok": False, "error": f"/{shown_name(name)} {ELSEWHERE}" if name.lower() in OF_THE_OLDER else f"Unknown command: /{shown_name(name)}. /help shows them all."}
         try:
+            self._during = []
             said = do(arg.strip())
+            said = "\n".join([said, *(line for line in dict.fromkeys(self._during) if line not in said)])
             return {"ok": True, "output": said if name.lower() == "diff" or not self.ansi else _wrapped(said)}
         except (CutUnclear, PermissionError, FileNotFoundError, ValueError) as exc:
             why = str(exc)
         except Exception as exc:
             why = self._about_the_server(exc) or _broke(exc)
+        finally:
+            self._during = None
         return {"ok": False, "error": _wrapped(why) if self.ansi else why}
+
+    def _own_command(self, name: str, arg: str) -> Optional[dict[str, Any]]:
+        """`/NAME` for a text of the person in .kvdeck/prompts, and `/skill:NAME`: what it says is the question."""
+        k = self.kernel
+        if name.startswith("skill:"):
+            found: Any = next((s for s in self.skills() if f"skill:{s.name}".lower() == name), None)
+            if found is None:
+                return {"ok": False, "error": f"There is no skill {shown_name(name[6:])} in this project."}
+        else:
+            found = discover_prompt_templates(k.workspace_root, cut_text=lambda path: self._for_model(path)[0]).get(name)
+        if found is None:
+            return None
+        if why := k.guardrails.person_forbids(found.path):
+            return {"ok": False, "error": f"/{shown_name(name)} is not loaded: {why}"}
+        if name.startswith("skill:"):
+            said = f"{load_skill_body(found, cut_text=lambda path: self._for_model(path)[0])}\n\n{arg}".strip()
+        else:
+            said = expand_prompt_template(found, arg)
+        return {"ok": True, "output": said, "expanded_prompt": said}
 
     def _about_the_server(self, exc: BaseException) -> Optional[str]:
         return backend_error_message(str(getattr(self.adapter, "base_url", "") or ""), exc) if isinstance(exc, (OSError, RuntimeError)) else None
@@ -243,7 +272,9 @@ class StudioWindow(StudioAgent):
         said = str(res.get("error") or f"{shown_name(arg)} is forgotten. {res.get('stays') or ''}")
         return "\n".join(filter(None, (said, res.get("soon"), res.get("elsewhere"))))
 
-    def _do_files(self, _: str) -> str:
+    def _do_files(self, arg: str) -> str:
+        if arg:  # `/bus join NAME` of the older window
+            raise ValueError(f"/files shows what is loaded and takes no more words. How files are joined is set on the page, or by the older agent: {SWITCH}=old kvdeck chat")
         return "\n".join(shown_name(str(b.get("file") or b.get("title") or b["id"])) for b in self._files()) or "No file is loaded."
 
     # --- what answers have changed ---
@@ -416,6 +447,8 @@ class StudioWindow(StudioAgent):
         if arg.split()[0].lower() == "unload":  # with a name the screen has asked already, if a person types there (`KVDeckTUI._loads_a_model`)
             how = "/model unload ends a model that KVDeck has loaded; name it by its number or name, as /model shows them."
             raise ValueError(f"{how} {load_in_chat.ONLY_A_PERSON.replace('load it', 'do that', 1)} Nothing was changed.")
+        if "--base-url" in arg.split():
+            raise ValueError("Another address is not taken here yet, and nothing was changed. kvdeck chat -c --backend ADDRESS goes on with this conversation there, or add the server on the page once: then /model shows it.")
         row = self._one_of_the_list(arg)
         if row is None:
             at = str(getattr(self.adapter, "base_url", "") or "")

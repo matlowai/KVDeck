@@ -159,8 +159,12 @@ def begins(chat: Callable[..., Chat], ports: dict[str, int], **how: Any) -> Chat
     return c
 
 
-def test_from_the_start_to_another_model_and_back(chat: Callable[..., Chat], ports: dict[str, int]) -> None:
-    c = begins(chat, ports)
+BOTH_WINDOWS = pytest.mark.parametrize("agent, along", [("studio", "The loaded file goes along."), ("old", "reads the loaded files with your next question")])
+
+
+@BOTH_WINDOWS
+def test_from_the_start_to_another_model_and_back(chat: Callable[..., Chat], ports: dict[str, int], agent: str, along: str) -> None:
+    c = begins(chat, ports, env={"KVDECK_CHAT_AGENT": agent})
     first = pid_of(ports["one"])
     c.types("/mount a.py\n")
     c.reads("kvdeck> ")
@@ -175,7 +179,7 @@ def test_from_the_start_to_another_model_and_back(chat: Callable[..., Chat], por
     c.reads("n (no)> ")
     c.types("y\n")
     said = c.reads("kvdeck> ")
-    assert "two is being loaded" in said and "Ctrl+C cancels." in said and "two answers from now on." in said and "reads the loaded files with your next question" in said
+    assert "two is being loaded" in said and "Ctrl+C cancels." in said and "two answers from now on." in said and along in said
     assert not pid_of(ports["one"]) and pid_of(ports["two"])
     c.types("Who are you?\n")
     assert "I am two." in c.reads("kvdeck> ")
@@ -185,8 +189,9 @@ def test_from_the_start_to_another_model_and_back(chat: Callable[..., Chat], por
     assert "two is unloaded." in c.reads("kvdeck> ") and not pid_of(ports["two"])
 
 
-def test_ctrl_c_brings_the_old_one_back(chat: Callable[..., Chat], ports: dict[str, int]) -> None:
-    c = begins(chat, ports)
+@BOTH_WINDOWS
+def test_ctrl_c_brings_the_old_one_back(chat: Callable[..., Chat], ports: dict[str, int], agent: str, along: str) -> None:
+    c = begins(chat, ports, env={"KVDECK_CHAT_AGENT": agent})
     c.types("/mount a.py\n")
     c.reads("kvdeck> ")
     c.types("/model two\n")
@@ -195,7 +200,7 @@ def test_ctrl_c_brings_the_old_one_back(chat: Callable[..., Chat], ports: dict[s
     c.reads("two is being loaded")
     c.types("\x03")
     assert "Cancelled, two was not loaded." in c.reads("one answers again.")
-    assert "reads the loaded files with your next question" in c.reads("kvdeck> ")
+    assert along in c.reads("kvdeck> ")
     assert pid_of(ports["one"]) and not pid_of(ports["two"])
     c.types("Who are you?\n")
     said = c.reads("kvdeck> ")

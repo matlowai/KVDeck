@@ -158,7 +158,10 @@ def to(k: StudioKernel, at: Home, **more: Any) -> dict[str, Any]:
 def chat(ws: Path, at: Home, *lines: str, args: tuple[str, ...] = ()) -> tuple[int, str]:
     out = io.StringIO()
     typed = "\n".join([*lines, "/quit"]) + "\n"
-    code = kvdeck(["chat", "--workspace", str(ws), "--backend", at.url, "--no-canary", "--no-tui", *args], stdin=io.StringIO(typed), stdout=out)
+    with pytest.MonkeyPatch.context() as m:
+        if "-p" not in args:  # `/model NAME --base-url ADDRESS` is a command of the older window; the newer one is in test_load_in_the_terminal.py
+            m.setenv("KVDECK_CHAT_AGENT", "old")
+        code = kvdeck(["chat", "--workspace", str(ws), "--backend", at.url, "--no-canary", "--no-tui", *args], stdin=io.StringIO(typed), stdout=out)
     return code, out.getvalue()
 
 

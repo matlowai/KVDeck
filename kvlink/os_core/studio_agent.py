@@ -3,7 +3,7 @@
 It opens Studio's kernel on the folder, without a server or a page, asks the question, and hands on what happens under the names that
 `-p` and `--mode json` have (`run_one_shot`). The conversation is kept with Studio's, and what was changed can be taken back there with Undo.
 
-The window of `kvdeck chat` has the same agent behind it with `KVDECK_CHAT_AGENT=studio` (`studio_window`).
+The window of `kvdeck chat` has the same agent behind it (`studio_window`).
 
 Rights as `-p` has them: files are written and commands run without a question. `--no-tools`, `--tools` and `--exclude-tools` hold where a
 tool would run (`CodingToolbox.allowed_tools`), whatever the model calls. The text of a hidden file does not reach the model, also not
@@ -40,7 +40,7 @@ from kvlink.typed_text import as_typed
 
 from .agent_loop import NO_ANSWER
 from .backend_discovery import backend_error_message
-from .discovery import discover_context_files, render_context_files_section
+from .discovery import discover_context_files, discover_skills, render_context_files_section, render_skill_index
 from .runtime import KVOSRuntime
 from .what_happened import WhatHappened
 
@@ -94,11 +94,11 @@ def one_question(args: argparse.Namespace) -> bool:
 
 
 def wanted(args: argparse.Namespace) -> bool:
-    """Whether Studio's agent shall answer: one question, if the person has not chosen the older agent, and the window, if they have chosen this one."""
+    """Whether Studio's agent shall answer: unless the person has chosen the older one, and not for a program that talks to KVDeck line by line."""
     choice = os.environ.get(SWITCH, "").strip().lower()
     if choice not in ("", "studio", *OLDER):
         print(f"{SWITCH}={shown_name(choice)} is not known, so the usual agent answers. Known: old.", file=sys.stderr)
-    return choice not in OLDER and args.mode != "rpc" and (one_question(args) or choice == "studio")
+    return choice not in OLDER and args.mode != "rpc"
 
 
 def _own_tools_there(place: TalkPlace) -> str:
@@ -109,6 +109,11 @@ def _own_tools_there(place: TalkPlace) -> str:
             if isinstance(said, dict) and any(said.values()):
                 return shown_name(file.relative_to(place.project).as_posix())
     return ".kv_os/extensions" if any((place.project / ".kv_os" / "extensions").glob("*.py")) else ""
+
+
+def _own_commands_there(place: TalkPlace) -> str:
+    """Commands and skills of the person's own in KVDeck's folder, which Studio's agent must not read. Those in .kvdeck and .agents it has too."""
+    return next((f".kv_os/{name}" for name in ("prompts", "skills") if any((place.project / ".kv_os" / name).rglob("*.md"))), "")
 
 
 def needs_the_older(args: argparse.Namespace, adapter: Any, place: TalkPlace) -> list[str]:
@@ -128,7 +133,18 @@ def needs_the_older(args: argparse.Namespace, adapter: Any, place: TalkPlace) ->
         typed.append("talks kept in the project")
     if not args.no_tools and allowed is None and (own := _own_tools_there(place)):
         typed.append(own)
+    if not one_question(args) and (own := _own_commands_there(place)):
+        typed.append(own)
     return typed
+
+
+def why_the_older(args: argparse.Namespace, adapter: Any, place: TalkPlace) -> str:
+    """For the older window, when somebody types a command of the newer one there."""
+    if os.environ.get(SWITCH, "").strip().lower() in OLDER:
+        return f"{SWITCH}=old is set"
+    if why := needs_the_older(args, adapter, place):
+        return f"it is needed for: {', '.join(why)}"
+    return "it has held this conversation. kvdeck chat without -c begins one with the newer agent"
 
 
 def refused(args: argparse.Namespace) -> str:
@@ -169,11 +185,11 @@ def newer_one(args: argparse.Namespace, adapter: Any, place: TalkPlace) -> str:
     if not held or place.taken and place.taken.at > held[0][0]:
         return ""
     goes_on = "This goes on with the one before it" if place.taken else "A new one begins"
-    if args.mode != "rpc" and one_question(args):
+    if args.mode != "rpc":
         how = f"That one goes on without: {', '.join(needs_the_older(args, adapter, place) or [f'{SWITCH}=old'])}"
     else:
-        how = 'That one goes on with: kvdeck chat -c -p "..."'
-    return f"The last conversation here was held with single questions (-p) and is kept with Studio's. {goes_on}. {how}"
+        how = "That one goes on with: kvdeck chat -c"
+    return f"The last conversation here was held with Studio's coding agent and is kept with Studio's. {goes_on}. {how}"
 
 
 class ForTheOlder(Exception):
@@ -201,22 +217,27 @@ class StudioAgent:
         self._last_call: Mapping[str, Any] = {}  # what the model wanted in its last call
         self._happens: Optional[queue.Queue[Any]] = None  # of the question that is being answered
         self._untold: list[str] = []  # came between two questions
+        self._during: Optional[list[str]] = None  # what the page would show while a command of the window works
         emit = k.emit
 
         def and_ask(name: str, data: dict[str, Any], **more: Any) -> dict[str, Any]:
             if name == "approval_required" and person and self._happens is not None:
                 self._happens.put(("question", data))
-            if name == "notice" and data.get("left_the_deck"):  # the page shows it by itself
+            if name == "notice" and (data.get("left_the_deck") or data.get("from_disk")):  # the page shows it by itself
                 if (now := self._happens) is not None:
                     now.put(("context_relief", {"text": data["text"]}))
                 else:
                     self._untold.append(data["text"])
+            elif name == "notice" and self._during is not None and not data.get("quiet") and data.get("text"):
+                self._during.append(str(data["text"]))
             return emit(name, data, **more)
 
         k.emit = and_ask  # type: ignore[method-assign]
         if not person:
             k.request_tool_approval_blocking = lambda *_, **__: False  # type: ignore[method-assign]
             k.was_answered = lambda *_: False  # type: ignore[method-assign]
+        if person:
+            k.before_storing = lambda name: self._happens.put(("reads", {"file": name})) if self._happens is not None else None
         self._told_running: list[str] = []
         self._started: list[Any] = []  # commands, for the line about what they left running
         over = k.terminals.command_over
@@ -293,6 +314,20 @@ class StudioAgent:
         k.time_machine.opened(tid, k.working_memory.snapshot())
         self.open_here.now(tid)
 
+    def _for_model(self, path: Path) -> tuple[Optional[str], str]:
+        """A file that the program itself looks up: what a model may have of it, and its name in the project. None: as it is, for it lies outside."""
+        k = self.kernel
+        if not path.is_relative_to(k.workspace_root):
+            return None, ""
+        try:
+            return k.read_for_model(path.relative_to(k.workspace_root).as_posix())
+        except Exception:  # it is not for models
+            return "", ""
+
+    def skills(self) -> list[Any]:
+        """The SKILL.md files of the project (.kvdeck/skills, .agents/skills), as the older agent finds them."""
+        return discover_skills(self.kernel.workspace_root, cut_text=lambda path: self._for_model(path)[0])
+
     def _notes(self) -> str:
         """What the project says to agents, as the older agent sends it: AGENTS.md and CLAUDE.md, also from the folders above. With the files that
         it is from, so that it is made again when the person cuts something out of one or hides it."""
@@ -301,21 +336,21 @@ class StudioAgent:
         cuts = kept_texts.known(k)
 
         def text(path: Path) -> Optional[str]:
-            if not path.is_relative_to(k.workspace_root):
-                return None  # as it is
-            try:
-                said, rel = k.read_for_model(path.relative_to(k.workspace_root).as_posix())
-            except Exception:  # it is not for models
-                return ""
-            self._told_files.add(rel)
+            said, rel = self._for_model(path)
+            if rel:
+                self._told_files.add(rel)
             return said
 
         name = shown_name(k.workspace_root.name)
         where = f"Paths begin in the top folder of the project, and commands run in it: `src/a.py`, not `{name}/src/a.py`."  # else some models put its name in front
-        if not self.reads_notes:
-            return where
-        notes = where + "\n\n" + render_context_files_section(discover_context_files(k.workspace_root, hidden=k.guardrails.person_hides, cut_text=text))
-        files = frozenset(self._told_files)
+        there = [s for s in self.skills() if not k.guardrails.person_hides(s.path)]
+        skills = render_skill_index(there)
+        notes = where
+        if self.reads_notes:
+            notes += "\n\n" + render_context_files_section(discover_context_files(k.workspace_root, hidden=k.guardrails.person_hides, cut_text=text))
+        if skills:
+            notes += "\n\n" + skills
+        files = frozenset({*self._told_files, *(s.rel_path for s in there)})
         return kept_texts.Kept(notes, [kept_texts.Source(files, cuts), kept_texts.Source(files, None)])
 
     def deleted(self) -> str:
@@ -348,6 +383,8 @@ class StudioAgent:
         self._happens = happens
         if self.place is not None:
             _note(self.place, tid, time.time())  # now, for `-c` after a power cut
+        with contextlib.suppress(OSError):  # the question looks again
+            k.read_changed_files()  # before the agent works: after that nobody can tell who has changed a file, and the person does not hear of it
         while self._untold:
             happens.put(("context_relief", {"text": self._untold.pop(0)}))
         answer = stopping.Answer(tid)  # Stop also ends the waiting for a yes
@@ -405,7 +442,7 @@ class StudioAgent:
                             seen.stop()
 
                         yield {**question, "stop": stop}
-                elif event is not None:
+                elif event is not None and not (event[0] == "live" and stopped is not None):  # after Ctrl+C nobody wants the rest of it
                     if event[0] == "tool_call":
                         self._last_call = event[1].get("arguments") or {}
                     yield from told.takes(*event)
@@ -460,6 +497,8 @@ class StudioAgent:
             if seen.runner is None and (runner := k._active_coding_runners.get(tid)) is not None:
                 box = runner.toolbox
                 box.read_files |= self._told_files
+                if self.person and (happens := self._happens) is not None:
+                    box.on_live = lambda line: happens.put(("live", {"chunk": line}))
                 if box.auto_approve_commands:
                     box.may_show = ()  # else a command run without a question shows the model what the person would see
                 execute = box.execute
@@ -511,6 +550,7 @@ class _Told:
     def __init__(self, root: Path) -> None:
         self.done, self.round, self.said, self.whole, self.ended = WhatHappened(), 0, "", "", False
         self.root, self.results = root, []  # type: ignore[var-annotated]
+        self.live = False  # the output of the command that runs is on the screen
 
     def at_the_end(self) -> Iterator[dict[str, Any]]:
         if self.done.tools and not self.ended:  # stopped by an error
@@ -533,9 +573,15 @@ class _Told:
         if name == "token":
             self.said += str(data.get("delta") or "")
             self.whole += str(data.get("delta") or "")
+        elif name == "live":
+            self.live = True
+            ev = {"type": "tool_output", "round": self.round, "tool": "bash", "delta": plain_text(data.get("chunk"))}
         elif name == "tool_stream":
+            if self.live:  # the person has seen all of it while the command ran
+                return
             ev = {"type": "tool_output", "round": data.get("round"), "tool": data.get("tool"), "delta": data.get("chunk")}
         elif name == "tool_result":
+            self.live = False
             self.done.takes(ev)
             ev["result"] = _as_before(str(data.get("tool") or ""), ev["result"], self.root)
             self.results.append(ev["result"])
@@ -604,6 +650,17 @@ def _to_go_on(place: TalkPlace, k: Any) -> Optional[str]:
     return None if talk else ""
 
 
+def _first_time(place: TalkPlace) -> bool:
+    """Whether this person knows the window only with the agent from before. Asked once: from then on a file beside the talks says that they were told."""
+    told = place.folder.parents[1] / "newer_agent_told"
+    if told.exists() or not (any(told.parent.glob("*/.kv_os/session*.jsonl")) or any(told.parent.glob("*/.kv_os/sessions/*.jsonl")) or any(place.talks())):
+        return False
+    with contextlib.suppress(OSError):
+        told.parent.mkdir(parents=True, exist_ok=True)
+        told.touch(mode=0o600)
+    return True
+
+
 def run(args: argparse.Namespace, adapter: Any, in_s: TextIO, out_s: TextIO, *, say_where: bool = False) -> Optional[int]:
     """The exit code, or None: this one is for the older agent, and nothing has been asked yet."""
     from .cli import parse_positional_prompt_args, run_one_shot
@@ -641,6 +698,7 @@ def run(args: argparse.Namespace, adapter: Any, in_s: TextIO, out_s: TextIO, *, 
                 else:
                     print(*place.said, sep="\n", file=sys.stderr)
             if window:
+                agent.is_new = not args.no_session and _first_time(place)  # type: ignore[attr-defined]
                 return talk(agent, args, in_s, out_s)  # type: ignore[arg-type]
             names, words = parse_positional_prompt_args(args.prompt_args, agent.is_there)
             try:

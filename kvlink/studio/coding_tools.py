@@ -53,6 +53,7 @@ from kvlink.studio import found_lines, git_source, last_step, ordinary_harm
 from kvlink.studio.runs_later import WHY
 from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog, _mark
 from kvlink.studio.stashes import Stashes
+from kvlink.studio.thrown_away import ThrownAway
 from kvlink.os_core.behavioral_digest import (
     FileDigest,
     classify_file_change,
@@ -305,6 +306,7 @@ class CodingToolbox:
         self.defer_brick_refresh = bool(defer_brick_refresh)
         self.allowed_tools = allowed_tools
         self.on_command_chunk = on_command_chunk
+        self.on_live: Optional[Callable[[str], None]] = None  # gets each line of a command while it runs: for the person alone, who sits at a terminal
         self.command_chars = COMMAND_MAX_CHARS  # of a command and its output for the model. The agent's policy sets it
         self.turn_deadline: Optional[float] = None
         self.turn_s = 0.0  # as long as the turn may last
@@ -335,6 +337,7 @@ class CodingToolbox:
         self._said_yes: set[tuple[str, str]] = set()  # files that run by themselves later (`runs_later`), each with the text that was shown: a yes holds for that
         self.bash_refreshed_files: list[str] = []
         self.command_run_count: int = 0
+        self.thrown_away = ThrownAway(kernel)
         self.stashes = Stashes(self.workspace_root, lambda: kernel.agent_runs.several())
         self.mutated_paths_since_last_test: set[str] = set()
         self.read_files: set[str] = set()  # whose text the model got from a tool; it is sent again with every request
@@ -1352,7 +1355,12 @@ class CodingToolbox:
         steps = {f: e for f, e in before.steps.items() if f not in newer and (self.run is None or e.get("run") == self.run.id)}
         self.kernel.agent_runs.note_command(
             command, self._texts, before.snap, after, before.began, steps, newer, self.run, before.git is not False and before.git != git_state(self.workspace_root))
-        rescan["in_stash"] = in_stash
+        told = [in_stash]
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):  # Git is slow or broken: what the command itself said counts more
+            told.append(self.thrown_away.after(
+                command, self.run, {*(c["path"] for c in rescan["changed"]), *rescan["deleted"]}, lambda name: (self._texts.get(name) or (None,))[0]))
+            told.append(self.thrown_away.not_yours(command, self.run))
+        rescan["in_stash"] = "\n".join(filter(None, told))
         return after, rescan
 
     def run_command(self, *, command: str, timeout: int = 60) -> dict[str, Any]:
@@ -1444,6 +1452,7 @@ class CodingToolbox:
             try:
                 if streamed:
                     import threading as _th
+                    live = None if own else self.on_live
                     out_lines: list[str] = []
                     err_lines: list[str] = []
 
@@ -1453,6 +1462,8 @@ class CodingToolbox:
                         try:
                             for ln in pipe:
                                 acc.append(ln)
+                                if live is not None:
+                                    live(ln)
                         except Exception:
                             pass
 

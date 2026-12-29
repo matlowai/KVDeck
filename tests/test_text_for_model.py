@@ -96,6 +96,7 @@ definitions.py:_bytes
 definitions.py:_read
 coding_workspace_api.py:get_git_before
 agent_shell.py:_read
+thrown_away.py:ThrownAway._now
 """
 # No file of the workspace that a person loads: Studio's own state and pages, settings, receipts, media, the machine.
 OWN = """

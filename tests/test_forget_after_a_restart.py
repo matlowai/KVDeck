@@ -17,6 +17,11 @@ SECRET = "The code is BIRCH."
 BEGIN = "/mount a.txt\n/mount s.txt\nWhich river?\nAnd what else?\n"
 
 
+@pytest.fixture(autouse=True)
+def older(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KVDECK_CHAT_AGENT", "old")  # this is about the older window; the newer one opens the page's conversations
+
+
 @pytest.fixture()
 def talk(tmp_path: Path, serve: Any) -> Any:  # noqa: F811
     ws = tmp_path / "ws"

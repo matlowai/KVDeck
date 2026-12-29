@@ -445,6 +445,7 @@ class TurnRenderState:
     saw_think: bool = False
     think_banner_closed: bool = False
     last_preview_ts: float = 0.0
+    waits: bool = False  # the line for a file that is being read stands there
 
     def __post_init__(self) -> None:
         if self.thinking_chunks is None:
@@ -1015,6 +1016,9 @@ class KVDeckTUI:
         try:
             for ev in shown:
                 et = str(ev.get("type") or "")
+                if state.waits:  # what stands there has come true
+                    state.waits = False
+                    self._write(_one_line("") + "\r")
                 if et == "round_start":
                     _begin_round()
                 elif et in ("think", "thinking", "reasoning"):
@@ -1026,6 +1030,10 @@ class KVDeckTUI:
                             _emit_think_chunk(seg_txt)
                         else:
                             _emit_answer_chunk(seg_txt)
+                elif et == "reads":
+                    if bool(getattr(self.stdout, "isatty", lambda: False)()):  # a line that is written over has no place in a file
+                        state.waits = True
+                        self._write(_one_line(f"the model reads {shown_name(ev.get('file'))} ..."))
                 elif et == "tool_call":
                     _close_think_banner_if_needed()
                     tname = str(ev.get("tool") or "")
@@ -1205,6 +1213,9 @@ class KVDeckTUI:
         if line is None:
             return None
         clean = line.strip()
+        if clean.startswith("/") and clean.split()[0].lower() in ("/quit", "/exit", *self._commands_known()):
+            self._typed_ahead.insert(0, clean)  # a command for the window, not a word for the model
+            return None
         return clean or None
 
     def _read_line(self, prompt_str: str) -> Optional[str]:

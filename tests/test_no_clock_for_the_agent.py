@@ -90,7 +90,7 @@ def test_who_names_a_time_gets_it(k, clock) -> None:
 
 def test_none_as_shipped_and_no_highest() -> None:
     field = FIELD_BY_KEY["agent_minutes"]
-    assert field.validate(1.5) == 1.5 and "Empty or 0: no limit." in field.description and "not in its window" in field.description
+    assert field.validate(1.5) == 1.5 and "Empty or 0: no limit." in field.description and "not with its older agent" in field.description
     with pytest.raises(ValueError):
         field.validate(10**400)
     assert field.default == 0 and field.validate(100_000) == 100_000 and field.group == "agent"

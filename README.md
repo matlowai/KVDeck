@@ -108,7 +108,7 @@ kvdeck chat \
   --backend http://127.0.0.1:8010
 ```
 
-`/mount src/app.py` loads a file, and the answer says whether the engine has stored it.
+Ask, or say what you want changed: the coding agent finds the files by itself, changes them and runs commands in the folder. `/diff` shows what it changed, `/undo` takes it back, and `/load src/app.py` puts a file in front of the model from the start.
 
 **A second model.** One card seldom has room for two. Choose another model in the menu at the model's name, or with `/model` in the terminal, and KVDeck asks "Unload X and load Y?". After your yes it ends the one server, starts the other and reads your loaded files again. If the new one does not start, the old one comes back. If both fit, both stay.
 

@@ -877,9 +877,10 @@ _ONLY_TELL = re.compile(  # in the question of the person
     r"\b(?:only|just) (?:tell|say|explain|describe|answer)\b|\b(?:do not|don't|dont|never|without) (?:run|chang|edit|touch|start|execut|do)\w*|\b(?:run|change|edit|touch|do) nothing\b"
     r"|\b(?:what|how|which|where|why)\b[^.?!\n]*\bwould you\b", re.I)
 _A_SHELL_BLOCK = re.compile(  # `run_command` alone on a line, the command in a block under it, and behind that nothing but a remark in brackets
-    r"^[ \t*_#>-]*`?run_command`?[ \t*_:]*\r?\n\s*```(?:bash|sh|shell|console)?[ \t]*\r?\n(?:(?!```).)+```\s*(?:[*_]*[(\[][^\n]*[)\]][*_]*\s*)?\Z", re.M | re.S)
+    r"^[ \t*_#>-]*`?run_command`?[ \t*_:]*\r?\n\s*```(?:bash|sh|shell|console|json)?[ \t]*\r?\n(?:(?!```).)+```\s*(?:[*_]*[(\[][^\n]*[)\]][*_]*\s*)?\Z", re.M | re.S)
 
 
+_OPENS_A_CALL = re.compile(r"<(?:tool_call>|function[= ]\w|(?:\w+:)?invoke\b)")
 _THE_CALL = re.compile(r"[ \t]*\n\s*(?:```|~~~|`?(?:[<\[{]|[\w.]+\())")  # code behind an announcement. Another one is the answer: "Let me look.", `heron-300`
 
 
@@ -898,9 +899,12 @@ def only_said(text: str, asked: str = "", runs: bool = False) -> bool:
 def _made_as_text(text: str, known: Callable[[str], bool]) -> bool:
     """It says that it does something now, and ends with a call as text."""
     calls, errors, shown = read_reply(text, known)
+    if not (calls or errors):  # in a form that nobody can read, such as `<tool_call><parameter=name>run_command`: seen on December 28, 2026
+        opens = _OPENS_A_CALL.search(without_code(text))
+        return bool(opens and re.search(r"</[\w:]+>\s*\Z", text) and does_it_now(text[: opens.start()], True, True))
     front = os.path.commonprefix((text, shown))
     ends = not re.sub(r"</?[^<>]*>?", "", shown[len(front) :]).strip()
-    return bool(calls or errors) and ends and does_it_now(front, True, True)
+    return ends and does_it_now(front, True, True)
 
 
 def no_answer_yet(text: str, known: Callable[[str], bool], asked: str = "", only_shown: bool = False) -> bool:

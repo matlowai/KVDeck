@@ -137,7 +137,20 @@ def test_a_question_goes_out_when_the_counting_fails(k: StudioKernel, monkeypatc
     assert "message_boundaries" not in ask(k, "Twice.")
 
 
-def test_kvdeck_chat_tells_it_too(tmp_path: Path, serve: Any) -> None:  # noqa: F811
+def test_the_window_of_kvdeck_chat_tells_it_too(tmp_path: Path, serve: Any) -> None:  # noqa: F811
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    for name in ("one.md", "two.md"):
+        (ws / name).write_text(page(name))
+    engine, url = serve()
+    kvdeck(ws, url, typed="/mount one.md\n/mount two.md\nFirst?\nSecond?\n/quit\n", way="bricks")
+    first, second = engine.chats
+    same = [c["messages"][0]["content"] for c in engine.chats]
+    assert first["message_boundaries"] == second["message_boundaries"] and first["force_boundary_snapshots"] and same[0] == same[1]
+
+
+def test_the_older_agent_of_kvdeck_chat_tells_it_too(tmp_path: Path, serve: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    monkeypatch.setenv("KVDECK_CHAT_AGENT", "old")
     ws = tmp_path / "ws"
     ws.mkdir()
     for name in ("one.md", "two.md"):

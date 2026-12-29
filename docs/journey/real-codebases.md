@@ -63,6 +63,19 @@ What counts as "as good" was written down before the first answer: the whole 95%
 
 Two of the three tasks with the note, and the one with the written command, were solved by the old version too. So that was mostly chance, and we had been too quick to name a cause. The limit cost one task of the five that kept failing. The other four are too hard for this model, even with more than an hour. The repairs come all the same, because the limit had no reason and the note was wrong. They are in KVDeck since December 28.
 
+**The same repairs on 127 changes that nobody had seen before.** Because the second try had few tasks, we ran a larger one: 127 other commits from 16 projects, 27 of them large ones chosen for that. KVDeck at `878439c`, before the repairs, against [`903692f`](https://github.com/matlowai/KVDeck/commit/903692f), after them, each task once. What counts as better was fixed beforehand, and that there would be one round only.
+
+| Solved | Before the repairs | After | Difference, points (95%) |
+|---|---|---|---|
+| **All 127** | **111** | **116** | **+3.9 (+0.8 to +7.8)** |
+| Changes under 40 lines, 83 | 79 | 80 | +1.2 (-2.7 to +5.1) |
+| Changes of 40 lines or more, 44 | 32 | 36 | +9.1 (+2.2 to +19.0) |
+
+- **By our own bar this is "no worse", not "better".** 9 tasks were solved only after the repairs and 4 only before. If both versions were equal, chance alone would give at least that many wins in 13 of 100 runs. We had asked for 5 of 100.
+- **What it won, it won with time.** In the 89 pairs in which neither version worked for longer than 12 minutes it is 87 against 86. The version before stops at 15 minutes; 18 of the 26 runs that went on for longer were solved.
+- **That time is the price.** A run takes 163 seconds instead of 132 in the middle and 489 instead of 290 on average. Two runs were still at work after 45 minutes, when our test ended them. In KVDeck you end such a run with Stop.
+- **Two of the four lost tasks were a fault of KVDeck.** The model wrote its first command as text, in a form that KVDeck could not read, and the run ended there with nothing done. KVDeck now asks the model whether it meant to run it. In 2,064 kept final replies of the agent it would have asked 7 times, each time rightly. These numbers are from before that repair.
+
 **Does it matter that somebody loads the right files first?** We gave the same work once more with nothing loaded, so that the model had to find its files with KVDeck's search.
 
 | | Nothing loaded | Files loaded first | Everything as text |

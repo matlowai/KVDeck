@@ -165,9 +165,17 @@ def _asks(self: Program, *replies: list[bytes]) -> tuple[int, list[str], str, st
     return len(self.sent), [str(p.get("tool") or p.get("name")) for n, p in events if n == "tool_call"], "", kept.strip(), events
 
 
+GARBLED = [  # the first replies of two runs of Qwen4 that ended there, December 28, 2026
+    "I'll start by running the failing tests to see the actual errors.\n\n<tool_call>\n<parameter=name>run_command</parameter>\n<parameter=arguments>\n{\"command\": \"pytest -q\"}\n</parameter>\n</function>\n</tool_call>",
+    "I'll start by running the failing tests to see the actual errors.\n\n_run_command_\n\n```json\n{\n  \"command\": \"pytest -q\",\n  \"timeout\": 300\n}\n```",
+]
+
+
 @pytest.mark.parametrize("text, asked, is_it", [
     (MEANT[0], "Make the tests pass.", True), (MEANT[0], "Only tell me what you would run.", False), (FORMS["Qwen"], "", False), ("NOTES.md says:\n\n" + FORMS["Qwen"], "", False),
     ("I'll run the tests.\n\n" + FORMS["Qwen"] + "\n\nThat is what the old agent wrote.", "", False),
+    (GARBLED[0], "Make the tests pass.", True), (GARBLED[1], "Make the tests pass.", True), (GARBLED[0], "Only tell me what you would run.", False),
+    (GARBLED[0] + "\n\nThat is what the old agent wrote.", "", False), ("NOTES.md says:\n\n" + GARBLED[0].partition("\n\n")[2], "", False), ("I'll quote it:\n\n```\n" + GARBLED[0].partition("\n\n")[2] + "\n```", "", False),
 ])
 def test_what_is_asked_for(text: str, asked: str, is_it: bool) -> None:
     known = {"run_command"}.__contains__

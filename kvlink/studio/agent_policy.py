@@ -2816,6 +2816,8 @@ class CodingAgentRunner:
         end = f"(An error ended this run: {words.rstrip('.')}.{stay} Say \"go on\" and it goes on from here.)"
         if self.toolbox.stashes.left():
             end += f"\n\n{self.toolbox.stashes.for_the_person()}"
+        if self.toolbox.thrown_away.left():
+            end += f"\n\n{self.toolbox.thrown_away.for_the_person()}"
         said = _on_the_way(so_far.get("said") or (), _more_than(so_far.get("there") or "", "".join(so_far.get("content") or ()), half=True, ran=so_far.get("ran", False)), so_far.get("reader"))
         rounds, gen = list(so_far.get("round_timings") or ()), list(so_far.get("gen") or ())
         return {
@@ -3858,5 +3860,9 @@ class CodingAgentRunner:
         if in_stash := box.stashes.left():
             line = box.stashes.for_the_person()
             receipt["final_text"], receipt["in_stash"] = f"{receipt['final_text']}\n\n{line}".lstrip(), in_stash
+            yield ("token", {"delta": f"\n\n{line}", "round": rounds_executed})
+        if box.thrown_away.left():
+            line = box.thrown_away.for_the_person()
+            receipt["final_text"] = f"{receipt['final_text']}\n\n{line}".lstrip()
             yield ("token", {"delta": f"\n\n{line}", "round": rounds_executed})
         yield ("done", receipt)

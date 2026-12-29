@@ -33,7 +33,7 @@ import time
 import urllib.error
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Collection, Iterable, Iterator, Mapping, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Optional, Sequence
 
 from kvlink import kept_start
 from kvlink.front_message import FRONT_MESSAGE
@@ -293,6 +293,7 @@ class KVOSRuntime:
 
         # Upward AGENTS.md/CLAUDE.md, progressive-disclosure SKILL.md index, and Markdown prompt templates
         self.context_files: list[ContextFile] = []
+        self.why_older: Optional[Callable[[], str]] = None  # why the window has this agent and not the newer one, if it could have both
         self.skills: list[SkillEntry] = []
         self.prompt_templates: dict[str, PromptTemplate] = {}
         self._hidden_skills: set[Path] = set()
@@ -3697,4 +3698,6 @@ class KVOSRuntime:
                 "expanded_prompt": expanded,
                 "output": expanded,
             }
+        if cmd in ("diff", "undo", "redo", "keep", "load", "files") and self.why_older is not None:
+            return {"ok": False, "error": f"/{cmd} is a command of the newer agent. The older one answers in this window: {self.why_older()}."}
         return {"ok": False, "error": f"Unknown command: /{cmd}"}

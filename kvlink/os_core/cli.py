@@ -1432,6 +1432,7 @@ def _main_legacy(
         sidecar_url=args.sidecar,
         talk_place=place,
     )
+    os_rt.why_older = lambda: studio_agent.why_the_older(args, eff_adapter, place)
     for line in (*os_rt.tools.damage(), *place.at_start(), *filter(None, [args.continue_session and not args.session and studio_agent.newer_one(args, eff_adapter, place)])):
         print(line, file=sys.stderr)
     try:

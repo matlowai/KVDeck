@@ -48,17 +48,20 @@ Each question goes out with the questions and answers before it. If they no long
 - **What may run:** `--no-tools`, `--tools read` or `--exclude-tools bash,write,edit`. The names are `read` (also lists and searches), `write`, `edit` and `bash`. It holds whatever the model tries, and the model is told.
 - **AGENTS.md and CLAUDE.md** of the project and of the folders above it go along whole; `--no-context-files` leaves them out. Files that you hide stay hidden, also from commands.
 - **Undo:** Studio opened on the same project shows the conversation and can take back what it changed. If Studio was open at the time, only Git can.
-- **`-c -p`** goes on with the last conversation of the terminal. The window cannot open one that was held with `-p` yet and says so.
-- **The older agent of the terminal** still answers where only it can: with a cloud service, `--watch-mode`, `--rules-dir`, `--core`, another `--soul`, `--oracle-model`, `--sidecar`, `--session`, `--no-agent-loop`, `--vram-budget`, `--expose-kv-tools`, with tools of your own (`mcp.json`, `.kv_os/extensions`), and if talks are kept in the project. `KVDECK_CHAT_AGENT=old` chooses it always.
+- **`-c -p`** goes on with the last conversation of the terminal. So does the window with `-c`.
+- **The older agent of the terminal** still answers where only it can, here and in the window: with a cloud service, `--watch-mode`, `--rules-dir`, `--core`, another `--soul`, `--oracle-model`, `--sidecar`, `--session`, `--no-agent-loop`, `--vram-budget`, `--expose-kv-tools`, with tools of your own (`mcp.json`, `.kv_os/extensions`), and if talks are kept in the project; in the window also with commands or skills of your own in `.kv_os`. `KVDECK_CHAT_AGENT=old` chooses it always.
 
-**The window with the same coding agent** is on trial: `KVDECK_CHAT_AGENT=studio kvdeck chat`. Conversations, files and Undo are those of the page.
+**The window has the same coding agent.** `kvdeck chat` without a question opens it. Conversations, files and Undo are those of the page. `KVDECK_CHAT_AGENT=old kvdeck chat` opens the window with the agent from before.
 
 - `/diff` shows what the last answer changed, `/diff all` everything since you last kept it with `/keep` or on the page, also from other conversations, `/diff FILE` one file whole. `/undo` takes back a whole answer, `/redo` brings it back.
 - `/talks` shows the conversations of the project and `/talks 2` goes on with one. Its files are loaded with it, as on the page. `/new` begins one, and what is loaded stays loaded. `-c` goes on with the last one of the terminal.
 - `/model` shows the models on this computer and those of your own list, `/model 2` changes to one. A model that is off is loaded after one question that says what is unloaded for it; a server that KVDeck did not start, you end yourself.
 - If the program is killed in the middle of an answer, `-c` finds the question and what was done. `/undo` takes it back, unless the page or another window was open on this project before: only the first one keeps the steps for Undo.
 - What you delete or go back on in the page is gone here too, from your next question or list on.
-- Not there yet: cloud services, `/fork`, `/tree`, `/notes`, `/check` and tools of your own. The older window has them.
+- What a command prints stands on the screen while it runs. Before an answer you read which file the model reads first.
+- Commands of your own in `.kvdeck/prompts/NAME.md` are `/NAME`, and `/skill:NAME` takes a skill from `.kvdeck/skills` or `.agents/skills`.
+- A conversation from before goes on with the agent that held it: `-c`, if it was the last one, or `KVDECK_CHAT_AGENT=old kvdeck chat` and `/talks`.
+- Not there yet: `/fork`, `/tree`, `/notes`, `/check`, `/wrap`, `/soul`, `/core`, `/mcp` and `/bus join`. With a cloud service, tools of your own or one of the options above the older window opens by itself.
 
 **Where conversations are kept.** In `~/.local/state/kvlink/chat` (or `KVLINK_STATE_DIR`), which only you can open, and not in the project: there a model would find them with a plain `grep`. A project that you rename keeps them, a copy of it does not have them. (By the empty folder `.kvdeck` in the project KVDeck knows it again; Git does not see empty folders.)
 
@@ -66,9 +69,9 @@ Each question goes out with the questions and answers before it. If they no long
 - **`-c` takes the one with the newest entry**, whatever the date of the file. If another is about as new, one line names it. One that may be another person's (it is in Git, or of another user) or another folder's is not sent to the model: the line says how to go on with it. Then a copy goes on in your own place, and the other person's file stays as it is.
 - **To keep them in the project**, set `KVDECK_TALKS=project` or write `{"talks": "project"}` into `~/.config/kvdeck/settings.json` (the usual is `home`). KVDeck does so by itself, and says it once, where your home folder cannot be written to, and in a container with a mounted project, when the state folder lies in the container's own layer and the project does not.
 
-A question may take as many rounds of tools as it needs. If the same call comes three times in a row with the same result, the model answers with what it has and says what is missing. Esc or Ctrl-C stops it at any time.
+A question may take as many rounds of tools as it needs. If the same calls keep bringing the same results, the agent is told, and a line under the answer says so. Esc or Ctrl-C stops it at any time.
 
-**Verified Interactive Slash Commands (`KVDeckTUI`):**
+**Commands of the older window** (`KVDECK_CHAT_AGENT=old`, and where it opens by itself). Those of the usual one are above and in `/help`:
 
 | Command | Action |
 | :--- | :--- |

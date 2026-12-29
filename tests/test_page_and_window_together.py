@@ -21,7 +21,7 @@ from kvlink.os_core import cli
 from kvlink.studio import cloud_chat, going_on, old_answers, second_look, stopping, talks
 from kvlink.studio.kernel import CONVERSATION_GONE, StudioKernel
 from test_chat_studio_agent import CODE, REPAIR, call, page, ws  # noqa: F401
-from test_chat_studio_window import Terminal, studios, window  # noqa: F401
+from test_chat_studio_window import Terminal, window
 from test_cuts import cut
 from test_graph_forgets_hidden import hide
 from test_stop_answer import until

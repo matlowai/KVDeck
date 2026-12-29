@@ -19,7 +19,7 @@ from kvlink.os_core import changes_shown, cli
 from kvlink.studio import going_on, talks
 
 from test_chat_studio_agent import CODE, REPAIR, call, page, ws  # noqa: F401
-from test_chat_studio_window import Terminal, studios, window  # noqa: F401
+from test_chat_studio_window import Terminal, window
 from test_terminal_conversation import Texts, texts  # noqa: F401
 
 

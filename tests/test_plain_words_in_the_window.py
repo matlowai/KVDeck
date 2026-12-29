@@ -38,6 +38,7 @@ def test_no_house_words(start: Any) -> None:  # noqa: F811
 
 def test_without_a_server_the_window_says_so_and_stays(ws: Path, tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:  # noqa: F811
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("KVDECK_CHAT_AGENT", "old")  # /yoink is a command of the older window
     out, where = io.StringIO(), ["--workspace", str(ws), "--backend", "http://127.0.0.1:9", "--offline"]
     assert main([*where, "--no-tui"], stdin=io.StringIO(f"/mount {A}\n/yoink {A}\nHello?\n/quit\n"), stdout=out) == 0
     seen = out.getvalue()

@@ -150,6 +150,9 @@ class CommandFiles:
             if re.search(r"[*?\[{]", name):
                 with contextlib.suppress(OSError, ValueError, re.error):
                     names = _braces(name)
+                    if any(self._walks_outside(f, n) for f in folders for n in names):
+                        yield sign, raw, None
+                        continue
                     found = list(itertools.islice((_below(f, m) for f in folders for n in names for m in glob.iglob(n, root_dir=self.root / f, recursive=True)), MOST_LOOKED_AT + 1))
                     if len(found) > MOST_LOOKED_AT or len(names) >= MOST_BRACES:
                         yield sign, raw, None
@@ -159,6 +162,13 @@ class CommandFiles:
                 with contextlib.suppress(PermissionError, OSError, ValueError, RuntimeError):  # not in this project
                     there.append(self.rules.canonicalize_path(one)[2])
             yield sign, raw, there
+
+    def _walks_outside(self, folder: str, name: str) -> bool:
+        """`/**/tree.py`: to see what of it is in the project, one would have to walk the whole computer. That took more than ten minutes (December 28, 2026)."""
+        if not re.search(r"(?:^|/)\*\*(?:/|$)", name):
+            return False
+        begins = os.path.dirname(re.split(r"[*?\[]", name, maxsplit=1)[0])
+        return not (self.root / folder / begins).resolve().is_relative_to(self.root.resolve())
 
     def words(self, part: str, folders: Sequence[str]) -> Iterator[tuple[str, str, str]]:
         """The words of a piece of a command that can be names: the ">" before each, the word as it stands there, and without its quotes. A name with

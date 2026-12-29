@@ -277,11 +277,12 @@ def test_tools_of_the_person_stay_with_the_older_agent(ws: Path, texts: Texts) -
     assert needs_the_older(cli.build_arg_parser().parse_args(["-p", "Go", "--no-tools"]), None, TalkPlace(ws)) == []
 
 
-def test_the_window_says_that_the_last_talk_is_studios(ws: Path, texts: Texts, capsys: pytest.CaptureFixture[str]) -> None:  # noqa: F811
+def test_the_older_window_says_that_the_last_talk_is_studios(ws: Path, texts: Texts, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     assert ask(ws, texts, "Go")[0] == 0
     capsys.readouterr()
+    monkeypatch.setenv("KVDECK_CHAT_AGENT", "old")
     cli.main(["--workspace", str(ws), "--backend", texts.url, "-c"], stdin=io.StringIO("/quit\n"), stdout=io.StringIO())
-    assert 'goes on with: kvdeck chat -c -p "..."' in capsys.readouterr().err
+    assert "held with Studio's coding agent" in (said := capsys.readouterr().err) and "goes on without: KVDECK_CHAT_AGENT=old" in said
 
 
 def test_a_cloud_service_stays_with_the_older_agent(ws: Path) -> None:

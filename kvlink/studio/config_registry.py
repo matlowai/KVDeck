@@ -331,7 +331,7 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         unit="minutes",
         description=(
             "Empty or 0: no limit. The coding agent works until it is done or you press Stop. With a limit it hears shortly "
-            "before that the time is nearly over, and sums up. Time in which it waits for your yes does not count. Also for a single question with kvdeck chat, not in its window."
+            "before that the time is nearly over, and sums up. Time in which it waits for your yes does not count. It also counts in kvdeck chat, but not with its older agent."
         ),
     ),
     ConfigField(
