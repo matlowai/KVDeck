@@ -1,6 +1,7 @@
 """What a command of an agent has started and that goes on after it: told at the end of the run and after Stop, ended with one press, and nothing else is ever hit. CPU only."""
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import re
@@ -33,8 +34,9 @@ def nothing_stays(tmp_path):
     yield
     for f in tmp_path.rglob("*.pid"):
         for pid in map(int, f.read_text().split()):
-            if alive(pid) and Path(f"/proc/{pid}/cwd").resolve().is_relative_to(tmp_path.resolve()):
-                os.kill(pid, signal.SIGKILL)
+            with contextlib.suppress(OSError):  # it may end by itself at any moment
+                if alive(pid) and Path(f"/proc/{pid}/cwd").resolve(strict=True).is_relative_to(tmp_path.resolve()):
+                    os.kill(pid, signal.SIGKILL)
 
 
 def server(n: int, more: str = "") -> str:
