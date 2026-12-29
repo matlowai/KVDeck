@@ -86,7 +86,6 @@ from kvlink.studio.cloud_models import (
 from kvlink.studio.config_registry import RuntimeConfigStore, workspace_config_path
 from kvlink.studio.cuts import WAITS, state_folder
 from kvlink.studio.servers import ADAPTERS, NOT_ASKED, RUNS, Known, about, find, place, remember
-from kvlink.studio.cut_note import cut_at_line
 from kvlink.studio.guardrails import GuardrailsEngine, goes_by_name
 from kvlink.studio.hippocampal_index import HippocampalIndex
 from kvlink.studio.memory_core import (
@@ -2995,7 +2994,7 @@ class KVOSRuntime:
             eff_compose = self.compose_mode_for(brick_ids)
             eff_tail_only = True
         else:
-            msgs = self.conversation.among(two_plane.messages)
+            msgs = self.conversation.among(two_plane.messages, marked=two_plane.provider_format == "anthropic")
             brick_ids = None
             kept_at = []
             eff_compose = "none"
@@ -3399,16 +3398,18 @@ class KVOSRuntime:
                 "error": f"Unknown /mcp subcommand {sub!r}; expected list|experts|discover|reload|savings",
             }
         if cmd == "check":
-            from .red_teamer import run_blind_red_team_check
+            from .red_teamer import NO_MODEL, run_blind_red_team_check, what_fits
 
             target = arg.strip()
+            sidecar = None if self.offline else self.sidecar_url
+            not_read: list[str] = []
             artifact_text = ""
             artifact_label = target or "workspace"
             if target:
                 try:
                     rel_str, full = self.tools.resolve_safe_path(target, person=True)
                     if full.is_file():
-                        artifact_text = cut_at_line(self.tools.text_of(rel_str, full), 65_536, of="this file")
+                        artifact_text, not_read = what_fits({rel_str: self.tools.text_of(rel_str, full)}, sidecar)
                         artifact_label = shown_name(rel_str)
                     else:
                         return {"ok": False, "error": f"File not found: {shown_name(rel_str)}"}
@@ -3417,11 +3418,7 @@ class KVOSRuntime:
             else:
                 # Inspect mounted files or fallback static check on workspace manifest
                 if self._mounted:
-                    chunks = [
-                        f"# FILE: {shown_name(lid)}\n{cut_at_line(self._file_sources.get(lid, ''), 8192, of='this file')}"
-                        for lid in self._mounted[:4]
-                    ]
-                    artifact_text = "\n\n".join(chunks)
+                    artifact_text, not_read = what_fits({lid: self._file_sources.get(lid, "") for lid in self._mounted}, sidecar)
                     artifact_label = f"mounted({len(self._mounted)} files)"
                 else:
                     artifact_text = self._t0_text or f"workspace={self.workspace_root.name}"
@@ -3429,17 +3426,19 @@ class KVOSRuntime:
             rep = run_blind_red_team_check(
                 spec=f"Audit {artifact_label} against KVDeck standing orders and correctness invariants.",
                 diff_or_config=artifact_text,
-                sidecar_url=None if self.offline else self.sidecar_url,
+                sidecar_url=sidecar,
                 artifact_label=artifact_label,
-            )
+            ).partly(not_read)
             rep_dict = rep.to_dict()
             self.last_check_report = rep_dict
             findings_preview = "; ".join(
-                f"[{f.severity}] {f.line_or_key}: {f.issue}" for f in rep.findings[:3]
+                f"[{f.severity}] {f.line_or_key}: {f.issue}" for f in (rep.findings if len(rep.findings) < 4 else [*rep.findings[:2], rep.findings[-1]])
             )
             out_msg = f"/check {artifact_label}: {rep.verdict} ({len(rep.findings)} finding(s))"
             if findings_preview:
                 out_msg += f" — {findings_preview}"
+            if rep.source == "local_static_fallback":
+                out_msg += f". {NO_MODEL}"
             return {"ok": True, "report": rep_dict, "verdict": rep.verdict, "output": out_msg}
         if cmd == "canary":
             from .boot_canary import run_boot_canary

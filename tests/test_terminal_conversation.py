@@ -110,6 +110,28 @@ def test_in_the_window_a_question_has_those_before_it(ws: Path, texts: Texts, wa
     assert said(two)[2][1].endswith(f"### USER REQUEST\n{SECOND}") and "teal" not in said(two)[2][1]
 
 
+
+def test_claude_keeps_the_conversation_and_the_others_get_no_mark(ws: Path, texts: Texts) -> None:
+    """Claude keeps what stands in front of a mark. A later question finds it only if all of that is still the same, to the letter."""
+    def kept(request: dict[str, Any]) -> tuple[list[tuple[str, str]], int]:
+        rows = [("system", b) for b in request["system"]] + [(m["role"], b) for m in request["messages"] for b in ([{"text": m["content"]}] if isinstance(m["content"], str) else m["content"])]
+        marks = [i for i, (_, b) in enumerate(rows) if "cache_control" in b]
+        return [(role, b["text"]) for role, b in rows[: marks[-1] + 1]], len(marks)
+
+    typed = f"{FIRST}\n{SECOND}\nAnd now?\nAnd then?\n/quit\n"
+    kvdeck(ws, texts.url, typed=typed, way="claude")
+    before: list[tuple[str, str]] = []
+    for n, request in enumerate(texts.asked):
+        front, marks = kept(request)
+        assert front[: len(before)] == before and marks <= 4 and len([r for r, _ in front if r != "system"]) == 2 * n  # all earlier questions and answers, and not the new one
+        before = front
+    assert len(texts.asked) == 4
+    texts.asked.clear()
+    for way in ("text", "gemini"):
+        kvdeck(ws, texts.url, typed=typed, way=way)
+    assert len(texts.asked) == 8 and '"cache' not in json.dumps(texts.asked)
+
+
 def test_behind_stored_files_it_comes_first_and_no_file_is_read_again(ws: Path, serve: Any) -> None:  # noqa: F811
     engine, url = serve()
     kvdeck(ws, url, typed=f"/mount notes.txt\n{FIRST}\n{SECOND}\nAnd now?\n/quit\n", way="bricks")

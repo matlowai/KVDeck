@@ -86,6 +86,53 @@ def test_the_view_tells_the_editor_what_it_shows(web) -> None:  # noqa: F811
                    "saved": "mine", "gutter": [True, ""], "end": ["destroy"]}
 
 
+def test_a_save_asks_not_to_wait_for_the_model_server(web) -> None:  # noqa: F811
+    out = runner(web, "code_ide")(BOX + """
+      const later = () => sent.filter(([u]) => u === "/api/studio/file").map(([, body]) => JSON.parse(body).store_later);
+      await again(pretended); await open("a.md"); type("mine"); await save(); await again(async () => null); await open("a.md"); type("mine too"); await save();
+      out.later = later(); out.disk = disk();""")
+    assert out == {"later": [True, False], "disk": "mine too"}
+
+
+def test_a_text_that_somebody_else_has_changed_moves_only_what_differs() -> None:
+    """The coding agent writes lines above and below the cursor: the cursor stays at its words between them."""
+    out = node("""
+      const cm = await import("./studio_v2/vendor/codemirror.js"), { changesBetween } = await import("./studio_v2/modules/code_box.js");
+      const many = Array.from({ length: 3000 }, (_, i) => `line ${i}`), old = many.join("\\n"), at = old.indexOf("line 1500");
+      const now = [...many.slice(0, 5), "new", ...many.slice(5, 2990), "line x", ...many.slice(2992), "end", ""].join("\\n");
+      const wrong = [], moved = (a, b, anchor) => cm.EditorState.create({ doc: a, selection: { anchor } }).update({ changes: changesBetween(cm, a, b) }).state;
+      const texts = ["", "a", "a\\n", "\\n\\n", "a\\nb\\nc", "b\\nc\\n", "x\\nb\\ny\\n", old, now];
+      for (const a of texts) for (const b of texts) if (moved(a, b, 0).doc.toString() !== b) wrong.push([a.slice(0, 9), b.slice(0, 9)]);
+      const { doc, selection } = moved(old, now, at);
+      console.log(JSON.stringify({ wrong, line: doc.lineAt(selection.main.head).text }));""")
+    assert out == {"wrong": [], "line": "line 1500"}
+
+
+def test_enter_ends_the_line_when_the_offer_would_change_nothing() -> None:
+    """The finished word stands among the offers too, whether from the text or from the language."""
+    out = node("""
+      const { changesNothing } = await import("./studio_v2/modules/code_box.js");
+      const { EditorState, EditorSelection, completionKeymap } = await import("./studio_v2/vendor/codemirror.js");
+      const state = EditorState.create({ doc: "# hostname", selection: { anchor: 10 } });
+      const take = (word, from) => (view) => { view.dispatch({ changes: { from, to: 10, insert: word }, selection: { anchor: from + word.length } }); return true; };
+      const said = [take("hostname", 2), take("hostnames", 2), take("Hostname", 2), (view) => { view.dispatch(view.state.update({ changes: { from: 10, insert: "()" } })); return true; }, () => false];
+      console.log(JSON.stringify({ nothing: said.map((t) => changesNothing(t, { state })), text: state.doc.toString(),
+        keys: ["Enter", "Escape"].map((key) => typeof completionKeymap.find((k) => k.key === key)?.run) }));""")
+    assert out == {"nothing": [True, False, False, False, False], "text": "# hostname", "keys": ["function", "function"]}
+
+
+def test_the_list_of_words_does_not_come_by_itself_among_plain_words() -> None:
+    out = node("""
+      const { amongWords } = await import("./studio_v2/modules/code_box.js"), cm = await import("./studio_v2/vendor/codemirror.js");
+      const at = async (path, doc) => {
+        const found = cm.LanguageDescription.matchFilename(cm.languages, path), state = cm.EditorState.create({ doc, extensions: found ? await found.load() : [] });
+        return amongWords(cm, path, { state, pos: doc.length });
+      };
+      console.log(JSON.stringify(await Promise.all([["a.md", "The harb"], ["a.txt", "harb"], ["a.py", "x = 1  # the harb"], ["a.js", "/* the harb"], ["a.sh", "ls # harb"],
+        ["a.py", "x = harb"], ["a.py", 'd["harb'], ["a.js", "const a = harb"], ["a.sh", "harb"], ["a.odd", "harb"]].map((a) => at(...a)))));""")
+    assert out == [True] * 5 + [False] * 5
+
+
 def test_without_the_editor_the_plain_field_goes_on(web) -> None:  # noqa: F811
     out = runner(web, "code_ide")(BOX + """
       await again(async () => null); await open("a.md"); type("mine"); await save(); out.saved = [disk(), box.querySelector("#ide-gutter").innerHTML.includes("gutter-line")];""")

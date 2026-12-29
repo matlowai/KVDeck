@@ -6,6 +6,7 @@ const KVDECKD_URL = (process.env.KVDECKD_URL || "http://127.0.0.1:18740").replac
 const DEFAULT_CONTEXT_WINDOW = 1_048_576;
 const DEFAULT_MAX_TOKENS = 262_144;
 const MIN_THINKING_MAX_TOKENS = 65_536;
+const CHECK_SECONDS = 270; // Node's fetch gives up after 300 without a word, and the daemon's own message is to come before that
 const ANSWER_TIMEOUT_MS = 600_000; // a model that thinks answers in one piece; the daemon itself waits as long
 const STATUS_KEY = "kvdeck";
 const CHECK_WIDGET_KEY = "kvdeck-check";
@@ -285,7 +286,7 @@ export default function kvdeckExtension(pi: ExtensionAPI): void {
   pi.registerCommand("check", {
     description: "Run blind clean-room Ritual #4 red-team audit on a file or workspace git diff (/check [file_or_diff])",
     handler: async (args, ctx) => {
-      const resp = await kvRequest<CheckResp>("POST", "/v1/kvdeck/check", { target: args.trim() || undefined }, undefined, ANSWER_TIMEOUT_MS);
+      const resp = await kvRequest<CheckResp>("POST", "/v1/kvdeck/check", { target: args.trim() || undefined, timeout_s: CHECK_SECONDS }, undefined, ANSWER_TIMEOUT_MS);
       if (!resp) return notifyOffline(ctx);
       if (resp.status) setBadge(ctx, resp.status);
       if (!resp.ok && !resp.verdict) return ctx.ui.notify(resp.error || "Blind /check audit failed", "error");

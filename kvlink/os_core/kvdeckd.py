@@ -33,7 +33,6 @@ from typing import Any, Mapping, Optional, Sequence
 from kvlink import git_safe
 from kvlink.shown_name import name_meant, shown_name
 from kvlink.web_server import WebServer
-from kvlink.studio.cut_note import cut_at_line
 from kvlink.keystone_kvb import (
     DEFAULT_GDN_DAMPING_GAMMA,
     DEFAULT_KEYSTONE_BALANCE,
@@ -62,7 +61,7 @@ from kvlink.os_core.footprint_memoizer import parse_memoizable_pytest_command
 from kvlink.os_core.forget import elsewhere
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.os_core.pattern_buffer import TransporterPatternBuffer
-from kvlink.os_core.red_teamer import run_blind_red_team_check
+from kvlink.os_core.red_teamer import PATIENCE_S, run_blind_red_team_check, what_fits
 from kvlink.os_core.runtime import KVOSRuntime
 from kvlink.os_core.session_filters import make_session_affinity_headers
 from kvlink.os_core.think_loop_guard import (
@@ -1784,7 +1783,7 @@ class KVDeckDaemon:
                 proc = git_safe.run(ws, *git_args, timeout=5.0)
                 text = proc.stdout.decode("utf-8", errors="replace")
                 if proc.returncode == 0 and text.strip():
-                    return cut_at_line(text, 65_536, of="this diff"), label
+                    return text, label
             except Exception:
                 continue
         return "", "git_diff"
@@ -1795,6 +1794,9 @@ class KVDeckDaemon:
         artifact_label = str(body.get("artifact_label") or target or "diff_or_config").strip()
         artifact: Any = None
         left_out = ""
+        not_read: list[str] = []
+        sc_url = str((body.get("sidecar_url") if "sidecar_url" in body else self.sidecar_url) or "") or None
+        sc_model = str(body.get("model") or self.sidecar_model or "") or None
 
         for key in ("diff_or_config", "diff", "config", "content"):
             if key in body and body[key] is not None:
@@ -1811,33 +1813,32 @@ class KVDeckDaemon:
                 if not full.is_file():
                     return {"ok": False, "error": f"Target file not found: {shown_name(rel_str)}", "status": self.get_status()}
                 try:
-                    artifact = cut_at_line(self.runtime.tools.text_of(rel_str, full), 65_536, of="this file")
+                    artifact, not_read = what_fits({rel_str: self.runtime.tools.text_of(rel_str, full)}, sc_url, model=sc_model)
                 except CutWaits as exc:
                     return {"ok": False, "error": str(exc), "status": self.get_status()}
                 artifact_label = shown_name(rel_str)
             else:
-                artifact, artifact_label = self._read_workspace_git_diff()
+                text, artifact_label = self._read_workspace_git_diff()
+                artifact, not_read = what_fits({artifact_label: text}, sc_url, model=sc_model)
                 if self._not_checked:
                     left_out = f"Not in this check, because something is cut out of it: {', '.join(map(shown_name, sorted(self._not_checked)))}."
                 if left_out and not artifact.strip():
                     return {"ok": False, "error": left_out, "status": self.get_status()}
 
-        sc_url = body.get("sidecar_url") if "sidecar_url" in body else self.sidecar_url
-        sc_model = body.get("model") or self.sidecar_model
         eff_max = _normalize_thinking_max_tokens(body.get("max_tokens"))
         audit_dir = body.get("audit_dir")
 
         report = run_blind_red_team_check(
             spec,
             artifact,
-            sidecar_url=str(sc_url) if sc_url else None,
-            model=str(sc_model) if sc_model else None,
+            sidecar_url=sc_url,
+            model=sc_model,
             artifact_label=artifact_label,
             max_tokens=eff_max,
             reasoning_effort=str(body.get("reasoning_effort") or "low"),
-            timeout_s=float(body.get("timeout_s") or 45.0),
+            timeout_s=float(body.get("timeout_s") or PATIENCE_S),
             audit_dir=str(audit_dir) if audit_dir else None,
-        )
+        ).partly(not_read)
         rep_dict = report.to_dict()
         with self._lock:
             self._last_check_report = {

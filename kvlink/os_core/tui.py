@@ -314,6 +314,8 @@ def format_ansi_diff_preview(
     tname = str(tool or "")
     ok = bool(result.get("ok", True))
 
+    if result.get("timed_out") and result.get("run_was_over"):
+        return _style(f"[stopped] {tname}: it was ended after {float(result.get('elapsed_ms') or 0) / 1000:.0f} s, because the time for this request is nearly over", ANSI_YELLOW, enabled=color)
     if result.get("timed_out"):
         given = f" after {arguments['timeout']} s" if arguments.get("timeout") else ""
         return _style(f"[stopped] {tname}: it took too long and was ended{given}", ANSI_YELLOW, enabled=color)
@@ -814,7 +816,7 @@ class KVDeckTUI:
             "  /model [NUMBER or [SERVICE/]NAME] [--base-url ADDRESS]",
             "  /model unload NUMBER or NAME   (a local model that KVDeck has loaded)",
             "                            show or change the model, and say where questions go",
-            "  /check [PATH]             have your changes looked at by a second reader",
+            "  /check [PATH]             have a file, or all that are loaded, read by a second model (--sidecar URL)",
             "  /canary                   a test of three seconds whether the model answers and calls tools as it should",
             "  /mcp [list|experts|discover WORDS|reload|savings]",
             "                            tools of MCP servers",

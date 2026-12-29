@@ -29,7 +29,7 @@ export function thinkTitle(turn, now = Date.now()) {
 
 const QUIET_MS = 60_000; // a graphics card gives a first word within seconds, and a model that thinks or writes gives several in each
 
-/** Something has come for this answer. `runs`: a step has begun, and until its result nobody waits for the model. */
+/** Something has come for this answer. `runs`: a step has begun (true), or KVDeck itself waits ("waits"), and nobody waits for the model meanwhile. */
 export function heard(turn, runs, now = Date.now()) {
   turn.heardAt = now;
   turn.runs = runs;
@@ -48,6 +48,7 @@ export function waitLine(turn, now = Date.now(), asks = 0) {
   if (asks) return "It waits for your answer to the question below.";
   const quiet = quietLine(turn, now);
   if (quiet) return quiet;
+  if (turn.runs === true) return `This step is running · ${lasted(now - (turn.heardAt || now))}`;
   if (thinks(turn)) return "";
   if (turn.doing === "write") return `${turn.answerWith || "It"} is writing…`;
   return `Waiting for the first word · ${lasted(now - (turn.askedAt || now))}`;

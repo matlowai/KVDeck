@@ -15,6 +15,7 @@ command that a person says yes to.
 from __future__ import annotations
 
 import contextlib
+import copy
 import glob
 import os
 import re
@@ -466,11 +467,13 @@ class AgentRuns:
 
     # --- what a command did to the files ---
 
-    def note_command(self, command: str, texts: Texts, before: Any, after: Any, began: int, steps: Mapping[str, dict[str, Any]], newer: Collection[str], run: Optional[Run], git: bool) -> None:
+    def note_command(self, command: str, texts: Texts, before: Any, after: Any, began: int, steps: Mapping[str, dict[str, Any]], newer: Collection[str], run: Optional[Run], git: bool,
+                     own: Mapping[str, tuple[Optional[bytes], tuple[int, ...]]] = {}) -> None:
         """After a command: what it changed, made and deleted is one step of the undo list.
 
-        `began`: when it began (ns). `steps`: files whose change goes with an earlier step, and that step. `newer`: files that somebody
-        saved in Studio meanwhile. `git`: git keeps something else now than before.
+        `began`: when it began (ns). `steps`: files whose change goes with an earlier step, and that step. `newer`: files that belong to the step
+        of another command meanwhile. `git`: git keeps something else now than before. `own`: what KVDeck itself wrote meanwhile (the person's saves,
+        Undo), the text and `whole` of it. That is what stood there before the command: if it stands there still, the command did nothing to it.
 
         Undo deletes what is made here and writes over what is changed here. So a file goes into the step only if it is sure that the
         command wrote it. All others are named (`left`): links and what lies behind them, hidden files, files that are older than the
@@ -478,13 +481,15 @@ class AgentRuns:
         And if a text is gone that Undo cannot bring back, whatever commands made may be its only copy, moved or packed. Then all of that stays.
         """
         k, root = self.kernel, self.kernel.workspace_root
+        before, own = self._with_own(before, after, own)
+        text_of = lambda f: texts.get(f) if f not in own else None if own[f][0] is None else (own[f][0], stat.S_IMODE(own[f][1][3]))  # noqa: E731
         files, wrote, rights, left, made = [], {}, {}, [], {}
         gone, touched, room = False, [], _room()
         numbers: Optional[tuple[dict[tuple[int, ...], str], set[tuple[int, ...]]]] = None  # of the files from before the command: whose it was, and of those that are still there
         by_commands = {f for e in k.undo_stack if not e["reverted"] for f in e["revert"].get("command") or ()}  # Undo takes these away too
         for name in sorted({*before, *after, *before.hidden, *after.hidden, *before.other, *after.other}):
             was, now = before.whole.get(name), after.whole.get(name)
-            if name in newer or was == now and before.other.get(name) == after.other.get(name):
+            if name in newer or was == now and name not in own and before.other.get(name) == after.other.get(name):
                 continue
             if name not in before and name not in before.hidden and name not in before.other and before.end is not None and walk_place(name) > before.end:
                 continue  # it may have been there all along
@@ -502,7 +507,7 @@ class AgentRuns:
                 continue
             if run is not None and k.guardrails.evaluate_path_mode(name)[0] in ("ro", "deny"):
                 run.against.append(name)
-            kept = texts.get(name) if was is not None else None
+            kept = text_of(name) if was is not None else None
             if was is not None and kept is None:
                 if now is None or (was[:2], was[5:]) != (now[:2], now[5:]):
                     gone = True
@@ -519,7 +524,7 @@ class AgentRuns:
             if now is not None and not same:
                 if numbers is None:
                     numbers = {w[5:]: f for f, w in before.whole.items()}, {w[5:] for f, w in after.whole.items() if f in before.whole and w[4] == 1 and w[6]}
-                renamed = texts.get(numbers[0].get(now[5:], ""))
+                renamed = text_of(numbers[0].get(now[5:], ""))
                 from_outside = settled(now[0], began) and not (renamed and second_try._mark(renamed[0]) == mark) and not texts.hold(now[1], mark, by_commands)
                 if " " in mark or now[1] > room or from_outside or was is None and now[5:] in numbers[1]:
                     left.append(name)
@@ -549,7 +554,7 @@ class AgentRuns:
             k._push_undo("multi_file_commit", f"Command {' '.join(command.split())[:60]}",
                          {"files": files, "wrote": wrote, "rights": {f: m for f, m in rights.items() if f in wrote}, "command": list(wrote), **({"moved": moved} if moved else {})})
         held = {f["path"] for f in files}
-        over = {name: kept for name, was in before.whole.items() if name not in held and was != after.whole.get(name) and (kept := texts.get(name)) is not None
+        over = {name: kept for name, was in before.whole.items() if name not in held and was != after.whole.get(name) and (kept := text_of(name)) is not None
                 and undo_marks.mark_now(k, name) != undo_marks.mark(kept[0])}
         if over:  # no step has these texts, so Undo will not bring them back. The person can
             k.shelf.add(f"Command {' '.join(command.split())[:60]}", over)
@@ -558,6 +563,23 @@ class AgentRuns:
                 left.append(IN_GIT)
             run.not_back += [f for f in dict.fromkeys(left) if f not in run.not_back]
             self._name_them(run)
+
+    def _with_own(self, before: Any, after: Any, own: Mapping[str, tuple[Optional[bytes], tuple[int, ...]]]) -> tuple[Any, dict[str, tuple[Optional[bytes], tuple[int, ...]]]]:
+        """The picture from before a command as if KVDeck had written its files just before that, and those of them that count."""
+        k = self.kernel
+        own = {f: w for f, w in own.items() if f in before.whole or f in after.whole or not os.path.lexists(k.workspace_root / f)}  # else nobody looks at its place
+        if not own:
+            return before, own
+        out = copy.copy(before)
+        out.hidden, out.whole, out.other = dict(before.hidden), dict(before.whole), {f: to for f, to in before.other.items() if f not in own}
+        for f, (data, state) in own.items():
+            hidden = f in before.hidden or f in after.hidden or f not in before and f not in after and not k.model_may_see(f)
+            for d in (out, out.hidden, out.whole):
+                d.pop(f, None)
+            if data is not None:
+                out.whole[f] = state
+                (out.hidden if hidden else out)[f] = state[:2]
+        return out, own
 
     def _all_stay(self, run: Optional[Run]) -> list[str]:
         """A text is gone that Undo cannot bring back. What earlier commands made may be the only copy, so Undo leaves it."""
@@ -1100,6 +1122,7 @@ class AgentRuns:
                 back["steps"][i] = e, {**rev, "files": [f for f in rev["files"] if f["path"] not in names], "wrote": {f: m for f, m in rev["wrote"].items() if f not in names}}
         for runner in list(self.kernel._active_coding_runners.values()):
             runner.toolbox._texts.forget(names)
+        self.kernel._leave_to_others(names)
         return self.kernel.shelf.forget(names, marks, before)
 
     def _rights(self, files: Iterable[str]) -> dict[str, Optional[int]]:
@@ -1113,7 +1136,10 @@ class AgentRuns:
         for f, mode in rights.items():
             if mode is not None:
                 with contextlib.suppress(OSError):
-                    os.chmod(self.kernel.workspace_root / f, mode)
+                    place = self.kernel.workspace_root / f
+                    if stat.S_IMODE(os.stat(place).st_mode) != mode:
+                        os.chmod(place, mode)
+                        self.kernel.tell_rights(f)
 
     def _show(self, files: Mapping[str, Optional[bytes]], reason: str) -> None:
         k = self.kernel

@@ -522,12 +522,23 @@ def somebody_else(connection: socket.socket) -> bool:
     """Does the program at the other end belong to another user of this computer? The system knows it on Linux. Root is nobody else: it may do
     all anyway, and hands on what comes by Tailscale. Where nobody can tell: no."""
     with contextlib.suppress(OSError, ValueError, IndexError):
-        ends = [f"{struct.unpack('=I', socket.inet_aton(ip.removeprefix('::ffff:')))[0]:08X}:{port:04X}" for ip, port, *_ in (connection.getpeername(), connection.getsockname())]
-        with open("/proc/net/tcp") as f:
-            for words in map(str.split, f):
-                if words[1:3] == ends:
-                    return int(words[7]) not in (0, os.getuid())
+        ends = [(ip.partition("%")[0], port) for ip, port, *_ in (connection.getpeername(), connection.getsockname())]
+        for table, as_number in (("/proc/net/tcp", _as_ipv4), ("/proc/net/tcp6", _as_ipv6)):  # a program can also come to 127.0.0.1 from an IPv6 socket
+            with contextlib.suppress(OSError), open(table) as f:
+                these = [f"{as_number(ip)}:{port:04X}" for ip, port in ends]
+                for words in map(str.split, f):
+                    if words[1:3] == these:
+                        return int(words[7]) not in (0, os.getuid())
     return False
+
+
+def _as_ipv4(ip: str) -> str:
+    """An address as the system lists it: numbers of four bytes, each in the order of this computer."""
+    return f"{struct.unpack('=I', socket.inet_aton(ip.removeprefix('::ffff:')))[0]:08X}"
+
+
+def _as_ipv6(ip: str) -> str:
+    return "".join(f"{n:08X}" for n in struct.unpack("=4I", socket.inet_pton(socket.AF_INET6, ip if ":" in ip else f"::ffff:{ip}")))
 
 
 HANDED_ON = ("x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip", "via", "cf-connecting-ip", "tailscale-user-login")

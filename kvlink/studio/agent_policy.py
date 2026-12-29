@@ -3590,7 +3590,7 @@ class CodingAgentRunner:
                 consecutive_cutoffs = refused_in_a_row = 0
                 may_go_on = (self.max_rounds is None or round_idx < self.max_rounds) and not expired()
                 if may_go_on and tool_names and not asked_to_do_it and (
-                        ends_with_a_call and reply.rstrip().endswith("\n</function>") and not there or written_calls.no_answer_yet(reply, tool_names.__contains__, user_prompt, reader.only_shown)):
+                        ends_with_a_call and reply.rstrip().endswith("\n</function>") and not there or written_calls.no_answer_yet(reply, tool_names.__contains__, user_prompt)):
                     asked_to_do_it = True  # once in a run
                     yield ("tool_parse_error", {"round": round_idx, "errors": [written_calls.NOT_DONE], "will_retry": True})
                     self._note(self._meant_or_not(written_calls.NOT_DONE))

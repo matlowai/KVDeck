@@ -65,12 +65,12 @@ export function formatTierDisplay(capabilities) {
   }
   const tier = String(capabilities?.operational_tier || "tier_0_http");
   if (tier === "tier_2_direct_neural_audio") {
-    return { label: "Tier 2 · Direct Neural Audio", short: "Files are stored", hint: "This server stores your files and joins them for each question. It hears speech itself.", level: 2 };
+    return { label: "Tier 2 · Direct Neural Audio", short: "Loaded files are stored", hint: "This server stores your files and joins them for each question. It hears speech itself.", level: 2 };
   }
   if (tier === "tier_1_native_kv") {
-    return { label: "Tier 1 · Native KV", short: "Files are stored", hint: "This server stores your files and joins them for each question.", level: 1 };
+    return { label: "Tier 1 · Native KV", short: "Loaded files are stored", hint: "This server stores your files and joins them for each question.", level: 1 };
   }
-  return { label: "Tier 0 · HTTP Mode", short: "Files go as text", hint: "This server cannot store files, so they go along as text with each question. KVDeck works all the same, only not faster.", level: 0 };
+  return { label: "Tier 0 · HTTP Mode", short: "Loaded files go as text", hint: "This server cannot store files, so they go along as text with each question. KVDeck works all the same, only not faster.", level: 0 };
 }
 
 export function resolvePlatoEarPairing(capabilities, chimeraStatus, providerReceipt, topology = null) {

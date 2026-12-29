@@ -676,7 +676,7 @@ async function streamAssistantReply(msg, assistantTurn, { fresh = false, join = 
             renderChatMessages({ stay: !atEnd($("chat-messages")) });
           } else if (evName === "circle") {
             assistantTurn.circle = payload.text;
-            heard(assistantTurn, true); // until it asks the model again KVDeck itself waits
+            heard(assistantTurn, "waits"); // until it asks the model again KVDeck itself waits
             renderChatMessages({ stay: !atEnd($("chat-messages")) });
           } else if (evName === "repeated") {
             assistantTurn.repeated = payload.text;
@@ -1830,7 +1830,7 @@ function wireEvents() {
 
   skinHost.codeView.usePalette(cmdPalette);
   loadedLine = createLoadedLine({
-    state, acts: skinHost.codeView.memoryActs, edit: openInEditor, stores: () => formatTierDisplay(state.capabilities).short === "Files are stored",
+    state, acts: skinHost.codeView.memoryActs, edit: openInEditor, stores: () => formatTierDisplay(state.capabilities).level > 0,
     opens() {
       for (const id of ["plus-popover", "backbone-popover"]) $(id)?.classList.add("is-hidden");
     },
@@ -2004,7 +2004,7 @@ function wireEvents() {
     try {
       await api.syncKv();
       a11yCtrl?.playEarcon("mount_ok");
-      showToast(formatTierDisplay(state.capabilities).short === "Files are stored" ? "The model server has everything that is loaded." : "There is nothing to send now. This server gets the files as text with each question.");
+      showToast(formatTierDisplay(state.capabilities).level > 0 ? "The model server has everything that is loaded." : "There is nothing to send now. This server gets the files as text with each question.");
       await refreshLightState();
     } catch (err) {
       showToast(`Not sent: ${err.message}`, true);

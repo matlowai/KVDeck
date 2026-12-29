@@ -152,6 +152,9 @@ _AS_YET = r"(?:(?:now|first|just|also|quickly|actually|(?:start|begin) (?:by|wit
 _DOES_IT = {runs: re.compile(
     rf"{_LEAD}(?:(?P<let>let me)\s+{_AS_YET}{verb}|(?P<will>I'll|I will|I'm going to|I am going to|I need to)\s+{_AS_YET}{verb}|(?=\w+ing\b){verb})\b(?! (?:no|nothing|none|neither)\b)", re.I,
 ) for runs, verb in ((False, _LOOKING), (True, f"(?:{_LOOKING}|{_RUNNING})"))}
+_ONLY_BEGINS = {runs: re.compile(
+    rf"{_LEAD}(?:I'll|I will|I'm going to|I am going to)\s+(?:(?:now|first|just|also)\s+)*(?:start|begin) by\s+(?=\w+ing\b){verb}\b(?! (?:no|nothing|none|neither)\b)[^?\n]*", re.I,
+) for runs, verb in ((False, _LOOKING), (True, f"(?:{_LOOKING}|{_RUNNING})"))}
 _NOW = re.compile(r"(?<!from )\b(?:now|before answering)\b", re.I)
 _IF_YOU = re.compile(r"\b(?:until|unless|if|once|when|whenever|after|before|as soon as) you\b", re.I)
 
@@ -169,6 +172,12 @@ def does_it_now(said: str, runs: bool = False, call_follows: bool = False) -> bo
         if does["let"] or does["will"] and (call_follows or now) or now and (now.start() == 0 or not last[now.end() :].strip(".:!\u2026")):
             return True
     return False
+
+
+def only_begins(said: str, runs: bool = False) -> bool:
+    """Whether "I'll start by reading the first file." is all that a text says. Behind other sentences it can be a plan, and so an answer. Of about
+    10,000 short answers that we have kept this holds for one: the chat broke off there (December 29, 2026)."""
+    return bool(_ONLY_BEGINS[runs].fullmatch(said.strip())) and not re.search(r"[.!:\u2026]\s+\S", said) and not _IF_YOU.search(said)
 
 
 class _Wait(Exception):

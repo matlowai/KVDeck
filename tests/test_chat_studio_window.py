@@ -115,6 +115,21 @@ def test_mount_forget_undo_and_new(ws: Path, texts: Texts) -> None:  # noqa: F81
     assert "has no souls" in said and "nothing to load again" in said and "is not in this window yet" not in said and "/undo" in said and "hide_keys" in said
 
 
+def test_forget_says_what_is_the_matter_with_a_hidden_file(ws: Path, texts: Texts) -> None:  # noqa: F811
+    (ws / ".env").write_text("KEY=1\n")
+    (ws / "open.py").write_text("a = 1\n")
+    said = window(ws, texts, "/forget .env", "/forget open.py", "/forget not.py")
+    assert ".env is hidden from models and not loaded." in said and "/new begins one without it" in said
+    assert "open.py is not loaded. /files shows what is." in said and "not.py is not loaded. /files shows what is." in said
+
+
+def test_the_line_names_the_time_that_was_over(ws: Path, texts: Texts) -> None:  # noqa: F811
+    RuntimeConfigStore(workspace_config_path(ws)).update({"agent_minutes": 0.05})
+    texts.says = [call("run_command", command="sleep 30", timeout=60), "Done."]
+    said = window(ws, texts, "Go")
+    assert "because the time for this request is nearly over" in said and "after 60 s" not in said
+
+
 def test_a_server_that_goes_away_does_not_end_the_window(ws: Path, texts: Texts, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     from kvlink.studio.kernel import StudioKernel
 

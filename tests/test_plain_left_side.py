@@ -29,7 +29,7 @@ def test_the_page_says_what_the_server_does_with_files() -> None:
     got = _run("utils.js", """
       const { formatTierDisplay } = await import(process.argv[1]);
       console.log(JSON.stringify(["tier_0_http", "tier_1_native_kv", "tier_2_direct_neural_audio"].map((t) => formatTierDisplay({ operational_tier: t })).map((t) => [t.short, t.hint.length > 40])));""")
-    assert got == [["Files go as text", True], ["Files are stored", True], ["Files are stored", True]]
+    assert got == [["Loaded files go as text", True], ["Loaded files are stored", True], ["Loaded files are stored", True]]
     assert "tierInfo.hint" in (PAGE / "app.js").read_text()
 
 

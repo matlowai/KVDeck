@@ -2808,6 +2808,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     expected_hash=str(exp_hash) if exp_hash is not None else None,
                     preserve_slot=preserve_slot,
                     own=body.get("own") is True,
+                    store_later=body.get("store_later") is True,
                 )
                 self.send_json(200, res)
             except RevisionConflictError as e:
@@ -6142,6 +6143,11 @@ def adapter_for(backend: str, wait_s: float = 2.5) -> str:
     return "openai"
 
 
+def address(host: str, port: int) -> str:
+    """As a browser needs it: an IPv6 number has colons itself, so it stands in brackets."""
+    return f"http://{f'[{host}]' if ':' in host else host}:{port}"
+
+
 def started_text(at: str, project: Any, backend: Any, health: Mapping[str, Any], adapter: Optional[str] = None, voice: str = "off", allowed: Sequence[str] = ()) -> str:
     """What the person reads in the terminal when Studio is up. `allowed`: the names of --allow-host."""
     server = f"{backend}, {health.get('model_id') or 'its model has no name'}" if health.get("live") else f"{backend} does not answer yet"
@@ -6150,7 +6156,7 @@ def started_text(at: str, project: Any, backend: Any, health: Mapping[str, Any],
         lines.append(f"  Kind of server (--adapter): {adapter}")
     if voice not in ("off", "loopback_echo"):  # nothing that speaks is connected
         lines.append(f"  Voice: {voice}")
-    if urllib.parse.urlsplit(at).hostname not in ("127.0.0.1", "localhost", "::1") and not allowed:
+    if not servers.here(at) and not allowed:
         lines.append("  From a phone or another computer: start it with --allow-host too, and the name or address that you type there")
     return "\n".join(lines)
 
@@ -6280,7 +6286,7 @@ def main() -> None:
     srv.kernel.terminals.from_elsewhere = args.terminal_from_other_computers
     srv.pilots.leave_note(args.host, args.port or srv.server_address[1])
     h = srv.kernel.adapter.health()
-    print(started_text(f"http://{args.host}:{args.port or srv.server_address[1]}", srv.kernel.workspace_root, args.backend, h, args.adapter, srv.chimera.mode, args.allow_host or ()), flush=True)
+    print(started_text(address(args.host, args.port or srv.server_address[1]), srv.kernel.workspace_root, args.backend, h, args.adapter, srv.chimera.mode, args.allow_host or ()), flush=True)
     if h.get("live") and servers.here(args.backend):  # so KVDeck knows how it was started, also if the list is never opened
         srv.kernel.servers.ask(args.backend)
     if line := nobody_answers(h, args.backend, srv.kernel.servers.can_be_loaded()):

@@ -105,6 +105,16 @@ def test_a_folder_of_other_programs_is_not_looked_at_because_git_has_a_dist_in_i
     assert named == [] and mine.read_text().startswith("of the person")
 
 
+def test_the_search_does_not_look_into_other_programs_either(k: Any) -> None:
+    root = k.workspace_root
+    for name in ("node_modules/p/dist/x.js", "node_modules/p/lib.js", "dist/c.js", "src/open.js"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("function zebra_crossing() { return 1 }\n")
+    subprocess.run("git add -Af", shell=True, cwd=root, check=True)
+    found = str(k.mem_search_query("zebra_crossing", top_k=20))
+    assert "src/open.js" in found and "dist/c.js" in found and "node_modules" not in found
+
+
 def test_so_many_there_that_others_would_not_be_looked_at(k: Any, monkeypatch: Any) -> None:
     monkeypatch.setattr("kvlink.studio.coding_tools.PICTURE_LIMIT", 20)
     for n in range(20):

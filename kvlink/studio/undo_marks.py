@@ -90,6 +90,14 @@ def change_places(new: Optional[Path], place: Path, was: Optional[bytes], data: 
     return there
 
 
+class Meanwhile:
+    """What KVDeck itself writes while one command runs, the person's saves and Undo: file -> its text and `agent_runs.whole` of it. None in the
+    place of both: the step of another command has the file."""
+
+    def __init__(self) -> None:
+        self.files: dict[str, Optional[tuple[Optional[bytes], tuple[int, ...]]]] = {}
+
+
 def _bytes(place: Path) -> Optional[bytes]:
     try:
         return place.read_bytes()

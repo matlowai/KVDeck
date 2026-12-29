@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import http.client
 import json
 import os
@@ -10,6 +11,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -283,6 +285,16 @@ def test_keys_arrive_one_after_the_other_and_colours_come_from_the_theme() -> No
     assert got["first"] == ["l"] and got["then"] == ["l", "s\\r"] and got["colours"]["red"] == "#f00" and got["colours"]["background"] == "#111"
 
 
+def test_the_page_hears_when_a_command_is_over() -> None:
+    """The list of files and the open file are looked at again then. Until now only another window or a save did that."""
+    got = node("""
+      const { justEnded } = await import("./studio_v2/modules/terminal_panel.js"), t = (id, runs) => ({ id, runs });
+      out.ended = justEnded([t("a", "make"), t("b", "vim"), t("c", ""), t("gone", "top")], [t("a", ""), t("b", "vim"), t("c", ""), t("new", "")]);""")
+    assert got["ended"] == ["a"]
+    view = (Path(__file__).resolve().parents[1] / "studio_v2/modules/code_view.js").read_text(encoding="utf-8")
+    assert "createTerminalPanel({ over: () => shown && load() })" in view
+
+
 def test_a_shell_that_takes_its_time_to_begin(monkeypatch, kernel):  # noqa: F811
     """Until it has taken the terminal the system names no program (0). That is the shell, not a program that runs in it."""
     monkeypatch.setattr(terminals, "_BECOMES_THE_SHELL", "import time;time.sleep(.4);" + terminals._BECOMES_THE_SHELL)
@@ -290,3 +302,22 @@ def test_a_shell_that_takes_its_time_to_begin(monkeypatch, kernel):  # noqa: F81
     assert t.in_front() == t.proc.pid and not t.runs()
     until(lambda: out(t).strip(), "it does not begin")
     assert t.in_front() == t.proc.pid
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux says whose a connection is")
+@pytest.mark.parametrize("server, client", [("127.0.0.1", "127.0.0.1"), ("127.0.0.1", "::ffff:127.0.0.1"), ("::1", "::1")])
+def test_a_program_of_another_user_is_known_under_every_address(server: str, client: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+
+    with contextlib.ExitStack() as all_of_them:
+        try:
+            door = all_of_them.enter_context(socket.create_server((server, 0), family=socket.AF_INET6 if ":" in server else socket.AF_INET))
+            other = all_of_them.enter_context(socket.socket(socket.AF_INET6 if ":" in client else socket.AF_INET))
+            other.connect((client, door.getsockname()[1]))
+        except OSError:
+            pytest.skip("this computer has no IPv6")
+        here = all_of_them.enter_context(door.accept()[0])
+        assert not terminals.somebody_else(here)
+        me = os.getuid()
+        monkeypatch.setattr(terminals.os, "getuid", lambda: me + 1)  # then this test is somebody else
+        assert terminals.somebody_else(here)

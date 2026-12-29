@@ -129,7 +129,7 @@ class Pilots(Work):
         folder = notices_folder()
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._file = folder / f"{port}.json"
-        self._note = {"host": "127.0.0.1" if host in ("", "0.0.0.0", "localhost") else host, "port": port, "project": str(self.k.workspace_root)}
+        self._note = {"host": "127.0.0.1" if host in ("", "0.0.0.0", "localhost") else "::1" if host == "::" else host, "port": port, "project": str(self.k.workspace_root)}
         self._renew()
 
     def _renew(self) -> None:

@@ -37,7 +37,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   let box = null; // the editor (code_box.js)
   let marked = { path: "" }; // the file in it, and the text before that its marks compare with
 
-  const terminal = createTerminalPanel();
+  const terminal = createTerminalPanel({ over: () => shown && load() });
   const openFile = (path, { stay } = {}) => emitLocal("open_file", { path, stay: stay || isPhone() }); // on a phone the keyboard waits for a tap in the text
   /** `what()` changes what the model has loaded. */
   async function reload(what, failed) {
@@ -166,9 +166,9 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     files.setUnsaved(paths);
     if (shown) tabs.unsaved(paths);
   });
-  sdk.ui.onLocal("file_shown", ({ path, was }) => {
+  sdk.ui.onLocal("file_shown", ({ path, was, again }) => {
     files.show(path);
-    tabs.file(path, was);
+    if (!again) tabs.file(path, was); // else only its text is another one, and the person may be looking at the preview
     marked = { path };
     markNews();
   });
@@ -253,6 +253,8 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
       sheet("files");
       $("workspace-files-list")?.focus();
     } else if (ctrl && ev.shiftKey && key === "g") sheet("changes");
+    else if (ctrl && !ev.shiftKey && key === "s" && box?.here().path && !ev.target.closest?.(".cm-content")) // the text has its own key
+      emitLocal("save_file", { path: box.here().path, done: () => {} }); // from the search row, the tree or the chat too, and not the browser's own window for it
     else if (ctrl && !ev.shiftKey && key === "b") $("workspace-files-drawer")?.classList.toggle("is-hidden");
     else if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
     else if (ev.key.toLowerCase() === "w") tabs.active() && tabs.close(tabs.active().key);

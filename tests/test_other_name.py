@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import http.client
+import socket
 import threading
+import urllib.request
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -10,7 +12,7 @@ import pytest
 
 from kvlink.studio import other_name
 from kvlink.studio.adapters import OpenAIFallbackAdapter
-from kvlink.studio.server import create_server, started_text
+from kvlink.studio.server import address, create_server, started_text
 
 
 @pytest.fixture
@@ -62,4 +64,23 @@ def test_what_stands_in_the_header_is_only_text() -> None:
 def test_the_start_says_it_for_a_network_address() -> None:
     how = "/p", "http://127.0.0.1:8010", {"live": False}
     assert "--allow-host" in started_text("http://0.0.0.0:8770", *how) and "--allow-host" not in started_text("http://0.0.0.0:8770", *how, allowed=("my-pc",))
-    assert "--allow-host" not in started_text("http://127.0.0.1:8770", *how)
+    assert "--allow-host" in started_text(address("2001:db8::1", 8770), *how)
+    for host in ("127.0.0.1", "127.0.0.2", "localhost", "::1"):  # nobody else can open these
+        assert "--allow-host" not in started_text(address(host, 8770), *how), host
+
+
+def test_kvdeck_runs_under_an_ipv6_number_too(tmp_path: Path) -> None:
+    try:
+        socket.create_server(("::1", 0), family=socket.AF_INET6).close()
+    except OSError:
+        pytest.skip("this computer has no IPv6")
+    (tmp_path / "ws").mkdir()
+    srv = create_server(host="::1", port=0, workspace=tmp_path / "ws", state_dir=tmp_path / "state", adapter_override=OpenAIFallbackAdapter(base_url="http://127.0.0.1:9"), catalog_path=tmp_path / "c.db")
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        with urllib.request.urlopen(f"{address('::1', srv.server_address[1])}/v2/", timeout=20) as page:
+            assert page.status == 200 and b"<html" in page.read()
+    finally:
+        srv.shutdown()
+        srv.kernel.close()
+        srv.server_close()

@@ -179,7 +179,7 @@ GARBLED = [  # the first replies of two runs of Qwen4 that ended there, December
 ])
 def test_what_is_asked_for(text: str, asked: str, is_it: bool) -> None:
     known = {"run_command"}.__contains__
-    assert written_calls.no_answer_yet(text, known, asked, True) is is_it
+    assert written_calls.no_answer_yet(text, known, asked) is is_it
 
 
 @pytest.mark.parametrize("name", ["window", "window, flare"])

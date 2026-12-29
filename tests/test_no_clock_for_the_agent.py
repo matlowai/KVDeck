@@ -557,6 +557,6 @@ def test_the_page_says_when_nothing_comes() -> None:
     said = subprocess.run(["node", "--input-type=module", "-e", page, (root / "studio_v2/modules/live_answer.js").as_uri()], capture_output=True, text=True, timeout=60)
     assert said.returncode == 0, said.stderr
     first, quiet, asks, runs, again = json.loads(said.stdout)
-    assert first == runs == again == "" and "Nothing has come from the model server since" in quiet and "3 min 19 s" in quiet and "Stop ends it" in quiet and "question" in asks
+    assert first == again == "" and runs == "This step is running · 14 min 59 s" and "Nothing has come from the model server since" in quiet and "3 min 19 s" in quiet and "Stop ends it" in quiet and "question" in asks
     assert "heardAt: Date.now(), runs: false" in (root / "studio_v2" / "app.js").read_text(), "from the question on"
     assert 'onHeard: (name) => heard(assistantTurn, name === "tool_call")' in (root / "studio_v2" / "app.js").read_text()

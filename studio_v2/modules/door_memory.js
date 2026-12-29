@@ -48,10 +48,10 @@ export function createMemoryLabController({ state, onRefreshLight, onRefreshCore
     const resPill = $("residency-mode-pill");
     if (resPill) {
       if (nativeLive) {
-        resPill.textContent = "Files are stored";
+        resPill.textContent = "Loaded files are stored";
         resPill.className = "pill pill-emerald";
       } else {
-        resPill.textContent = "Files go as text";
+        resPill.textContent = "Loaded files go as text";
         resPill.className = "pill";
       }
     }

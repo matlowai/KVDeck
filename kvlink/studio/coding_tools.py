@@ -1343,6 +1343,7 @@ class CodingToolbox:
 
     def look_before(self, command: str) -> SimpleNamespace:
         """How the project stands before a command, so that Undo knows what it changed."""
+        writes = self.kernel.command_begins()
         snap = self._snapshot_stat()
         self.stashes.before(command)
         if self.keys is not None:
@@ -1353,7 +1354,7 @@ class CodingToolbox:
         known = {f for f in self._knows if not self._changed_by_others(f, self._text_now(f))}
         steps = self.kernel.steps_that_stand()
         self._texts.note(snap)
-        return SimpleNamespace(snap=snap, known=known, loaded=loaded, meanwhile=meanwhile, steps=steps, saved=self.kernel.undo_stack[-1:],
+        return SimpleNamespace(snap=snap, known=known, loaded=loaded, meanwhile=meanwhile, steps=steps, saved=self.kernel.undo_stack[-1:], writes=writes,
                                git=git_may_change(command, self.workspace_root) and git_state(self.workspace_root), began=time.time_ns())
 
     def picture_after(self, since: Optional[_Picture] = None, used: Sequence[Any] = ()) -> _Picture:
@@ -1371,10 +1372,12 @@ class CodingToolbox:
         if before.meanwhile:
             rescan.update(meanwhile=before.meanwhile["changed"], notices=[*before.meanwhile["notices"], *rescan["notices"]])
         self._knows.update({f: _sha256_text(text) if (text := self._text_now(f)) is not None else "" for f in before.known})  # its own doing
-        newer = self.kernel.saved_since(before.saved)
+        self.kernel.command_ends(before.writes)
+        own = {f: w for f, w in before.writes.files.items() if w is not None}  # of KVDeck: the command may have changed it once more after that
+        newer = self.kernel.saved_since(before.saved).union(before.writes.files)
         steps = {f: e for f, e in before.steps.items() if f not in newer and (self.run is None or e.get("run") == self.run.id)}
         self.kernel.agent_runs.note_command(
-            command, self._texts, before.snap, after, before.began, steps, newer, self.run, before.git is not False and before.git != git_state(self.workspace_root))
+            command, self._texts, before.snap, after, before.began, steps, newer - own.keys(), self.run, before.git is not False and before.git != git_state(self.workspace_root), own)
         told = [in_stash]
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):  # Git is slow or broken: what the command itself said counts more
             changed = {f for f in {*before.snap, *after} if before.snap.get(f) != after.get(f)}  # also pictures: `rescan` has only files with text
@@ -1619,6 +1622,7 @@ class CodingToolbox:
             "command": cmd_str,
             "exit_code": exit_code,
             "timed_out": timed_out,
+            "run_was_over": timed_out and cut_short,  # not the command's own time: that for the whole request
             "elapsed_ms": elapsed_ms,
             "stdout": format_head_tail(stdout_txt, max_chars=3200),
             "stderr": format_head_tail(stderr_txt, max_chars=1600),

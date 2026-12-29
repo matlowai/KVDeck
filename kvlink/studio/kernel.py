@@ -36,6 +36,7 @@ import threading
 import time
 import urllib.error
 import uuid
+import weakref
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional, Sequence
 
@@ -763,7 +764,7 @@ class StudioKernel:
         self._no_pieces_until = -1  # the server refused to store behind pieces while the deck had this number: behind text until it changes
         self._front_waiting: list[str] = []  # joined bricks without a front that fits what is joined now
         self._repairing_old_lines = False
-        self._to_store: Optional[object] = None  # a run of the agent is over, and what it has changed is not stored yet (`store_when_quiet`). A new one for each run
+        self._to_store: Optional[object] = None  # what the agent has changed or the person has saved is not stored yet (`store_when_quiet`). A new one for each time
         self._tell_storing = False
         self._ahead_lock = threading.Lock()  # one compiles ahead at a time
         self._quiet_since = 0.0  # when the last change or answer was over, by the running clock
@@ -914,6 +915,7 @@ class StudioKernel:
 
         # Undoable StudioEvent log
         self.undo_stack: list[dict[str, Any]] = []
+        self._commands: weakref.WeakSet[undo_marks.Meanwhile] = weakref.WeakSet()  # one for each command that runs now
         self.agent_runs = AgentRuns(self)
         self.terminals = Terminals(self)
         self._file_marks: dict[str, tuple[tuple[int, ...], str]] = {}  # of files in the undo list (`undo_marks.mark_now`)
@@ -1955,7 +1957,7 @@ class StudioKernel:
                     if e.is_dir(follow_symlinks=False):
                         if source.leaves_out(name, folder=True) or name in ignored:
                             continue
-                        if e.name not in SKIP_DIRS or name in source.folders:
+                        if e.name not in SKIP_DIRS or e.name in BUILT and name in source.folders:  # as in `walk_names`: node_modules stays out, also with a "dist" of Git's in it
                             asked[name] = known[name] if name in known else self._mem_search_base_allow(name, ())
                             if asked[name]:
                                 inner.append((name + "/", e.path))
@@ -4811,6 +4813,7 @@ class StudioKernel:
             if run and revert_data.get("wrote"):
                 self.agent_runs.first_step(run)
             self.undo_stack = undo_marks.last_steps([*self.undo_stack, ev])
+            self._leave_to_others(revert_data.get("command") or ())
             self.undo_kept.keep()
         self.emit("undo_event", {"event": {k: v for k, v in ev.items() if k != "revert"}})
         return ev
@@ -4863,6 +4866,7 @@ class StudioKernel:
                         self._put_file(places[rel], was[rel], files[rel], rel, keep is not None)
                     except (OSError, RevisionConflictError):
                         gone.append(rel)
+                self._tell_commands({rel: files[rel] if rel in gone else was[rel] for rel in done})
                 if gone and keep is not None:
                     raise NotRestored(gone, getattr(e, "strerror", None) or "another program changed a file") from e
                 raise
@@ -4870,9 +4874,37 @@ class StudioKernel:
                 for tmp in ready.values():
                     with contextlib.suppress(OSError):
                         tmp.unlink(missing_ok=True)
+            self._tell_commands({rel: files[rel] for rel in done})
             for rel in done:
                 self._file_revisions[rel] = self._file_revisions.get(rel, 1) + 1
         return was
+
+    def _tell_commands(self, files: Mapping[str, Optional[bytes]]) -> None:
+        """KVDeck has just written these texts. For a command that runs now they are what stood there before it."""
+        with self._lock:
+            for one in list(self._commands):
+                one.files.update({rel: (data, () if data is None else self._whole(rel)) for rel, data in files.items()})
+
+    def _whole(self, rel: str) -> tuple[int, ...]:
+        try:
+            return agent_runs.whole(os.stat(self.workspace_root / rel))
+        except OSError:  # the command was quicker
+            return 0, 0, 0, stat.S_IFREG | 0o644, 1, 0, 0
+
+    def _leave_to_others(self, files: Collection[str]) -> None:
+        """A command has changed these, and a step has them. So they are not of another command that still runs."""
+        for one in list(self._commands):
+            one.files.update(dict.fromkeys(files))
+
+    def tell_rights(self, rel: str) -> None:
+        """KVDeck has just changed the rights of this file."""
+        with self._lock:
+            for one in list(self._commands):
+                known = one.files.get(rel, ())
+                if known != () and (known is None or known[0] is None):
+                    continue
+                data = known[0] if known else second_try._bytes_of(self.workspace_root / rel)
+                one.files[rel] = data, self._whole(rel)
 
     def _note_number(self, rel: str, place: Path) -> None:
         """Which file this is: its number stays when another program renames it."""
@@ -5029,8 +5061,18 @@ class StudioKernel:
                 rel: e for rel, e in self._newest_steps().items() if undo_marks.mark_now(self, rel) == e["revert"]["wrote"][rel] and rel not in (e.get("run_kept") or ())
             }
 
+    def command_begins(self) -> undo_marks.Meanwhile:
+        """It hears what KVDeck itself writes from now on, as long as somebody holds it."""
+        with self._lock:
+            self._commands.add(one := undo_marks.Meanwhile())
+        return one
+
+    def command_ends(self, one: undo_marks.Meanwhile) -> None:
+        with self._lock:
+            self._commands.discard(one)
+
     def saved_since(self, last: Sequence[dict[str, Any]]) -> set[str]:
-        """Files that the person saved in Studio since `last` was the newest step (a list with that step, or an empty one)."""
+        """Files with a step in the undo list since `last` was the newest one (a list with that step, or an empty one)."""
         out: set[str] = set()
         with self._lock:
             for e in reversed(self.undo_stack):
@@ -5047,6 +5089,8 @@ class StudioKernel:
             for rel, e in steps.items():
                 if newest.get(rel) is e:
                     now = undo_marks.mark_now(self, rel)
+                    if now != e["revert"]["wrote"][rel]:
+                        self._leave_to_others([rel])
                     e["revert"]["wrote"][rel] = undo_marks.STAYS if " " in now else now  # a link or a folder now
         self.undo_kept.keep()
 
@@ -6944,10 +6988,13 @@ class StudioKernel:
         beside_cuts: bool = False,
         before_write: Optional[Callable[[str, Optional[bytes], bytes], None]] = None,
         own: bool = False,
+        store_later: bool = False,
     ) -> dict[str, Any]:
         """`beside_cuts`: `content` comes from `edit_beside_cuts`, so an agent may write it to a file with a cut.
 
         `before_write` hears the path, what stands there and what will, just before it is written. `own`: as for `read_file`.
+        `store_later`: it is over when the file is on the disk and its brick has the new text. The model server gets that when no save has
+        come for a moment, so several saves in a row are stored once. A question that comes first stores it itself (`store_when_quiet`).
         """
         resolved, rel_posix, mode = self.guardrails.check_file_access(
             rel_path,
@@ -6987,9 +7034,15 @@ class StudioKernel:
                     }],
                 )
             content = line_ends.text_of(new_bytes)
+            if store_later and new_bytes == prev_bytes and (loaded := self._find_brick_by_path(rel_posix)) and loaded.get("content_hash") == current_hash:
+                return {  # Ctrl+S out of habit: no step for Undo, and nothing to store
+                    "ok": True, "path": rel_posix, "mode": mode, "revision": cur_rev, "content_hash": current_hash, "bus_revision": self.bus_revision,
+                    "chars": len(content), "est_tokens": estimate_tokens(content), "brick": copy.deepcopy(loaded), "sync": {"ok": True, "skipped": True}, "mid_bus_receipt": None,
+                }
             if before_write is not None:
                 before_write(rel_posix, prev_bytes, new_bytes)
             self._put_file(resolved, new_bytes, prev_bytes, rel_posix)
+            self._tell_commands({rel_posix: new_bytes})
             new_rev = cur_rev + 1
             self._file_revisions[rel_posix] = new_rev
             if not defer_brick_refresh:
@@ -7029,7 +7082,14 @@ class StudioKernel:
                     self.adapter.evict_brick(brick["id"])
                 except Exception:
                     pass
-            sync_res = self._try_sync_kv_nonfatal()
+            if store_later and getattr(self.adapter, "supports_kv_bricks", False):
+                with self._lock:  # a question that has read the deck between the first number and the new text of the brick must not keep what it joined
+                    self.bus_revision += 1
+                with self.defer_kv_sync():
+                    sync_res = self._try_sync_kv_nonfatal()
+                self.store_when_quiet(tell=False)
+            else:
+                sync_res = self._try_sync_kv_nonfatal()
         mid_bus_receipt: Optional[dict[str, Any]] = None
         if brick:
             ordered_meta = list(sync_res.get("brick_meta") or []) if isinstance(sync_res, dict) else []
@@ -8578,17 +8638,18 @@ class StudioKernel:
             if not done and not self.idle_work.full:
                 self._try_old_lines_later()
 
-    def store_when_quiet(self) -> None:
-        """A run of the agent is over. What it has changed has its new text on the deck, and only the model server does not have it yet.
+    def store_when_quiet(self, tell: bool = True) -> None:
+        """A run of the agent is over, or the person has saved a file. What was changed has its new text on the deck, and only the model server
+        does not have it yet. `tell`: the person hears of it when it takes long. Who saves a file all the time does not want to.
 
         The answer does not wait for that: after a merge with 160 files it would take minutes. A question that comes first stores what is
         left itself, as after an edit, so it never gets the old text of a changed file. For the files behind them the rule of `after_edit` holds.
         """
-        self._to_store, self._tell_storing = object(), True
+        self._to_store, self._tell_storing = object(), tell or self._tell_storing
         self._arm_front_refresh()
 
     def _not_stored(self) -> list[dict[str, Any]]:
-        return [b for b in self._files_on_card() if b.get("residency") != "VRAM_ACTIVE"]
+        return [b for b in self._files_on_card() if b.get("residency") != "VRAM_ACTIVE" or b["id"] in self._pending_patch_ids]
 
     def _store_what_changed(self) -> None:
         """One file after the other, and a question goes first (`compile_ahead`). At the end they are joined, and from then on the files
@@ -8607,7 +8668,7 @@ class StudioKernel:
                 raise NotNow
             with self._chat_scope(self.active_thread_id):
                 self.sync_kv(skip_mount=getattr(self.adapter, "supports_brick_ids", False))
-            if self._to_store is owed:  # else another run has ended meanwhile
+            if self._to_store is owed:  # else another run has ended meanwhile, or a file was saved
                 self._to_store, stored = None, not self._not_stored()
                 since, self._change_told = self._change_told, None
                 if since and left and not self._not_stored():

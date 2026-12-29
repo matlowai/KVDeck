@@ -32,7 +32,7 @@ import os
 import re
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
-from kvlink.untagged_calls import LOOKS, InCode, Untagged, does_it_now, without_code
+from kvlink.untagged_calls import LOOKS, InCode, Untagged, does_it_now, only_begins, without_code
 
 NOTES = frozenset(("kv.update_memory", "kv.commit_turn", "kv_w0_pin", "kv_w0_unpin"))  # tools that only note what the model says
 MOST_CALLS = 100  # against a reply that goes round in circles; the model is told what did not run
@@ -875,7 +875,7 @@ def declared_types(specs: Sequence[Mapping[str, Any]], schema: str = "parameters
 SHORT_ANSWER = 60  # words. The real ones had 15 and 22 (Dec 25); an answer that says so at the end of a long text has answered something
 _ONLY_TELL = re.compile(  # in the question of the person
     r"\b(?:only|just) (?:tell|say|explain|describe|answer)\b|\b(?:do not|don't|dont|never|without) (?:run|chang|edit|touch|start|execut|do)\w*|\b(?:run|change|edit|touch|do) nothing\b"
-    r"|\b(?:what|how|which|where|why)\b[^.?!\n]*\bwould you\b", re.I)
+    r"|\b(?:what|how|which|where|why)\b[^.?!\n]*\bwould you\b|\bhow (?:will|do) you (?:start|begin)\b|\bwhat(?:'s| is| are|s)\b[^.?!\n]*\b(?:plan|steps?)\b", re.I)
 _A_SHELL_BLOCK = re.compile(  # `run_command` alone on a line, the command in a block under it, and behind that nothing but a remark in brackets
     r"^[ \t*_#>-]*`?run_command`?[ \t*_:]*\r?\n\s*```(?:bash|sh|shell|console|json)?[ \t]*\r?\n(?:(?!```).)+```\s*(?:[*_]*[(\[][^\n]*[)\]][*_]*\s*)?\Z", re.M | re.S)
 
@@ -884,16 +884,33 @@ _OPENS_A_CALL = re.compile(r"<(?:tool_call>|function[= ]\w|(?:\w+:)?invoke\b)")
 _THE_CALL = re.compile(r"[ \t]*\n\s*(?:```|~~~|`?(?:[<\[{]|[\w.]+\())")  # code behind an announcement. Another one is the answer: "Let me look.", `heron-300`
 
 
+_MADE_UP_END = re.compile(r"</([\w:|-]{2,40})>{1,2}\s*\Z")
+
+
+def _without_made_up_call(text: str) -> str:
+    """The text in front of a call between marks that nobody knows, if the reply ends with one. Seen on December 28, 2026, behind "I'll start by
+    reading the first file in the trail.": `<<VS_TOOL_CALL>{"name": ..., "arguments": ...}<</VS_TOOL_CALL>`. It does not run."""
+    end = _MADE_UP_END.search(text, max(0, len(text) - 80))
+    start = text.find(f"<{end[1]}>") if end else -1
+    if end is None or not 0 <= start < end.start():
+        return text
+    try:
+        call = json.loads(text[start + len(end[1]) + 2 : end.start()].strip("<> \t\r\n"))
+    except ValueError:
+        return text
+    return text[:start].rstrip("< \t\r\n") if isinstance(call, dict) and "name" in call and {"arguments", "args", "parameters"} & call.keys() else text
+
+
 def only_said(text: str, asked: str = "", runs: bool = False) -> bool:
     """Whether an answer without a tool call only announces one, perhaps with the command or the call as code behind it. If in doubt it is an
     answer: of 43,873 short ones that we have kept, this holds for 54, and each of them breaks off there.
 
     `asked`: what the person wanted. `runs`: the model can run commands."""
-    text = text.replace("<br>", " ").rstrip()
+    text = _without_made_up_call(text.replace("<br>", " ").replace("\u2019", "'").rstrip())
     said = without_code(text).rstrip()
     if "\n" in text[len(said) :] and not _THE_CALL.match(text, len(said)):
         return False
-    return len(said.split()) <= SHORT_ANSWER and does_it_now(said, runs) and not _ONLY_TELL.search(asked)
+    return len(said.split()) <= SHORT_ANSWER and (does_it_now(said, runs) or only_begins(said, runs)) and not _ONLY_TELL.search(asked)
 
 
 def _made_as_text(text: str, known: Callable[[str], bool]) -> bool:
@@ -907,13 +924,14 @@ def _made_as_text(text: str, known: Callable[[str], bool]) -> bool:
     return ends and does_it_now(front, True, True)
 
 
-def no_answer_yet(text: str, known: Callable[[str], bool], asked: str = "", only_shown: bool = False) -> bool:
+def no_answer_yet(text: str, known: Callable[[str], bool], asked: str = "") -> bool:
     """The same for a coding agent. It can also hold the command as text under the name of the tool. Seen on December 28, 2026: a run ended so
     after nine seconds, with nothing done. It is asked once whether it meant a call.
 
-    `only_shown`: nobody reads calls out of this text (`WrittenCalls.only_shown`), so one that the model meant can stand at its end. Seen in 3 of 13,167
-    replies of Qwen4, each the first of its run: `<invoke name=...>` behind "I'll start by ...". It does not run, but the model is asked too."""
-    if only_shown and _made_as_text(text, known):
+    A call can stand at its end too: if the server says which calls are real, nobody reads one out of the text (`WrittenCalls.only_shown`), and with
+    any server it can have a form that nobody can read. Seen in 3 of 13,167 replies of Qwen4, each the first of its run: `<invoke name=...>` behind
+    "I'll start by ...". It does not run, but the model is asked."""
+    if _made_as_text(text, known):
         return not _ONLY_TELL.search(asked)
     block = _A_SHELL_BLOCK.search(text) if known("run_command") else None
     if block and does_it_now(text[: block.start()].rstrip().rpartition("\n")[2], True, True):

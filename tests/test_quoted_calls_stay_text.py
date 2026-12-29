@@ -279,6 +279,7 @@ def test_an_example_that_is_given_again_as_it_was_is_an_answer(program: Any) -> 
 # Asked again: only who says that he does it now, and then does nothing
 
 
+MADE_UP = '<<VS_TOOL_CALL>{"name": "read_file", "arguments": {"path": "a.py"}}<</VS_TOOL_CALL>'
 NOT_ASKED = [
     ("What would you do first? Only tell me.", "First I'll run the tests."),
     ("What would you do first? Only tell me.", "1. I'd read `calc.py`.\n2. I'd change the minus.\n3. Then I'll run the tests."),
@@ -296,6 +297,10 @@ NOT_ASKED = [
     ("Only tell me how you would start.", "I'll start by running the tests.\n\n`run_command`\n```bash\npytest\n```\n\n*(not run)*"),
     ("How is it called?", "The agent runs a command so:\n\n`run_command`\n```bash\nls\n```"), ("What does the log say?", "It says:\n\n    Let me look at the tests now."),
     ("What is quoted?", f"NOTES.md says:\n\n{indented(OWN)}"),
+    ("Clean this up.", "Two things are open. I'll start by reading the tests."), ("Shall we?", "I'll start by reading the tests once you have saved."), ("Plan?", "I'll start by writing the parser."),
+    ("How do others write it?", f"Some write it so: {MADE_UP}"), ("Show me one.", f"Let me look at it.\n\n```\n{MADE_UP}\n```\n\nThat is how it looks."), ("Is it bold?", "Let me look at it: it is <b>bold</b>"),
+    ("What is your first step?", "I'll start by reading the tests."), ("What's the plan?", "I'll start by reading the tests."), ("How will you begin?", "I'll start by reading the tests."),
+    ("What now?", "I'll start by reading nothing."), ("Is that right?", "I'll start by reading the tests, all right?"), ("Your turn.", "I'll start by reading a.py. Then I'll change it."),
 ]
 
 
@@ -312,7 +317,10 @@ def test_nobody_is_asked_again_for_an_answer(program: Any, name: str) -> None:
 
 
 @pytest.mark.parametrize("answer", [
-    "Let me run the full suite:", "I'll run it now.", "Now I'll read the tests.", "Both edits are in place. Now checking for regressions.", "It is stale \u2014 let me check the current file.",
+    "I'll start by running the failing tests to see the actual errors.\n\n**Plan:**\n1. Run the two failing tests.\n2. Fix the code.\n\n<tool_call>\n<parameter=name>run_command</parameter>\n"
+    "<parameter=arguments>\n{\"command\": \"pwd\", \"timeout\": 60}\n</parameter>\n</function>\n</tool_call>",  # real work, December 28, 2026: the task was lost after 4 s
+    "I\u2019ll start by reading the first file.", f"I'll start by reading the first file in the trail.{MADE_UP}", f"Let me look.\n\n<my_call>\n{MADE_UP[15:-16]}\n</my_call>",
+    "I'll start by reading the first file in the trail.", "OK, I will begin by running the tests:", "Let me run the full suite:", "I'll run it now.", "Now I'll read the tests.", "Both edits are in place. Now checking for regressions.", "It is stale \u2014 let me check the current file.",
     "I'll check whether that file exists before answering.", f"I'll run it now:\n\n{indented(FORMS['own'])}", f"Let me look:\n{indented(OWN)}", f"Let me run it.\n\n`{FORMS['own']}`",
     'It isn\'t in my view \u2014 let me load it.\n\n`read_file("deploy/limits.py")`',
 ])

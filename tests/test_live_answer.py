@@ -70,6 +70,13 @@ def test_the_thinking_is_open_while_it_comes_and_folds_up_when_the_answer_begins
     ]}
 
 
+def test_a_command_that_takes_long_is_not_called_writing() -> None:
+    got = _run(r"""
+      const { heard, waitLine } = await import(process.argv[1]); const t = { streaming: true, doing: "write", answerWith: "The coding agent" };
+      heard(t, true, 1000); const runs = [waitLine(t, 9000), waitLine(t, 376000)]; heard(t, false, 377000); console.log(JSON.stringify([...runs, waitLine(t, 378000)]));""")
+    assert got == ["This step is running · 8 s", "This step is running · 6 min 15 s", "The coding agent is writing…"]
+
+
 def test_a_step_begins_a_paragraph_and_all_steps_can_be_read() -> None:
     got = _run(r"""
       const { addStep, addWords, stepsHtml, waitLine } = await import(process.argv[1]);

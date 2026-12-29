@@ -33,7 +33,7 @@ That is 1.3 points, with a 95% range from -0.5 to +3.3, so we cannot say for cer
 Everything here comes from real projects. Nothing was planted, and no file was made up. All of it goes through KVDeck itself, version [`647698d`](https://github.com/matlowai/KVDeck/commit/647698d), as a person would use it.
 
 - **Changes.** 78 commits from 27 open Python projects, at most four from one, all made since December 4, 2026, the day the model came out. The coding agent gets the title of the commit, the names of the failing tests and the line that runs them. It counts as solved if these tests pass afterwards and no other in the same files breaks.
-- **Questions.** 380 in 40 conversations over 38 projects: who calls this function, where is it defined, what is the default, what did this commit change, why does this test fail. Meanwhile 80 real commits come in, and files leave and are loaded. A program wrote the questions and read the right answers out of the files. No model judged.
+- **Questions.** 380 in 40 conversations over 38 projects: who calls this function, where is it defined, what is the default, what did this commit change, why does this test fail. Meanwhile 96 real commits come in, and files leave and are loaded. A program wrote the questions and read the right answers out of the files. No model judged.
 - **The other side** is KVDeck's own older way: all loaded files as text in front, with a prompt cache that finds them again. Same files, same questions, same seeds.
 
 What counts as "as good" was written down before the first answer: the whole 95% range above -5 points for both parts together, above -15 for the changes and above -6 for the questions.

@@ -180,12 +180,15 @@ class Conversation:
             return ""
         return f"### CONVERSATION SO FAR\n{self._missing()}{in_words(self.turns)}\n\n"
 
-    def among(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """For a server that takes messages: behind the instructions, which stay the same, and before the question."""
+    def among(self, messages: list[dict[str, Any]], *, marked: bool = False) -> list[dict[str, Any]]:
+        """For a server that takes messages: behind the instructions, which stay the same, and before the question.
+        `marked`: for Claude, which keeps only what is marked. Without it every question pays for the whole conversation again."""
         if not self.turns and not self.gone:
             return messages
         *instructions, question = messages
         said = [*as_messages(self.turns), question]
+        if marked and len(said) > 1:
+            said[-2] = {**said[-2], "cache": True}  # as in `cloud_chat`; the third mark at most, and four are allowed
         said[0] = {**said[0], "content": f"{self._missing()}{said[0]['content']}"}
         return [*instructions, *said]
 

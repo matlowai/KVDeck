@@ -71,7 +71,7 @@ def test_files_do_not_go_anywhere_while_no_model_server_is_there() -> None:
     got = node("""
       const { formatTierDisplay } = await import("./studio_v2/modules/utils.js");
       console.log(JSON.stringify([{ live: false }, { live: true }, undefined].map((deployment) => formatTierDisplay({ operational_tier: "tier_0_http", deployment }).short)));""")
-    assert got == ["No model server", "Files go as text", "Files go as text"]
+    assert got == ["No model server", "Loaded files go as text", "Loaded files go as text"]
 
 
 @needs_node

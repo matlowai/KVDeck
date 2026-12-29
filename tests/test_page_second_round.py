@@ -202,6 +202,16 @@ def test_edited_files_stand_before_those_of_a_command() -> None:
     ]
 
 
+@needs_node
+def test_a_file_that_waits_for_the_person_after_a_merge_is_told_apart() -> None:
+    got = node(r"""
+      const { changesHtml } = await import("./studio_v2/modules/changes.js");
+      const git = ["M ", "UU", "AA", "DU", "A ", " D"].map((status) => ({ path: `f${status.trim()}.py`, added: 1, deleted: 0, status }));
+      const html = changesHtml({ files: () => [], count: () => 0, read: () => [], works: () => false, git: () => git }, "", { git: true });
+      console.log(JSON.stringify([...html.matchAll(/data-change="f(\w+)\.py"(?:(?!<\/button>)[^])*/g)].map(([row, is]) => [is, /change-what">(\w+)/.exec(row)?.[1] || ""])));""")
+    assert got == [["M", ""], ["UU", "conflict"], ["AA", "conflict"], ["DU", "conflict"], ["A", "new"], ["D", "deleted"]]
+
+
 # --- what is loaded, beside the box ---
 
 

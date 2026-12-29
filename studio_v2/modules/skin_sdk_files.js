@@ -21,6 +21,7 @@ export const files = {
         expected_revision: opts.expectedRevision ?? null,
         expected_hash: opts.expectedHash ?? null,
         preserve_slot: opts.preserveSlot !== undefined ? opts.preserveSlot : null,
+        store_later: Boolean(opts.storeLater), // do not wait until the model server has the text too
       },
     }),
   commit: (edits, opts = {}) =>

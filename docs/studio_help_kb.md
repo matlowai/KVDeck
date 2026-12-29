@@ -25,7 +25,7 @@ KVDeck Studio supports full keyboard navigation, screen readers (Orca, NVDA, JAW
 - **`Alt+D`**: **Describe Current View** — announces a concise canonical summary of active theme, skin, backend status, mounted KV bricks, token budget, and editor state.
 - **`Alt+Shift+S`**: **Toggle Screen-Reader Pass-Through** — immediately mutes browser SpeechSynthesis so Orca/NVDA/JAWS has exclusive speech priority.
 - **`Alt+V`**: **Push-to-Talk Voice Draft** — half-duplex dictation into the editable chat composer (mic OFF by default, never auto-sends, voice is NEVER auth/confirmation/authority).
-- **`Ctrl+S` / `Cmd+S`**: Save active file and trigger live Hot `T2` GPU KV patch.
+- **`Ctrl+S` / `Cmd+S`**: Save the open file. The model server gets the new text right behind it, and a question that comes earlier waits for it.
 - **Arrow Keys / `Home` / `End`**: Navigate Left Rail tabs, Workbench tabs, File Tree (`role="treeitem"`), and Flight Recorder timeline sliders.
 - **Accessibility Settings Drawer (`♿` topbar button)**:
   - **Themes:** `sage-light`, `evergreen-dark`, `midnight`, `archmage-dark`, `manila`, plus **`hc-dark` (≥7:1 AAA)** and **`hc-light` (≥7:1 AAA)**.

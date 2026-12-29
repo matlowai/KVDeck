@@ -58,7 +58,7 @@ export const heldBack = (row, works) => (works ? "The agent is still at work. St
 function rowHtml(row, from, chosen, works) {
   const name = row.path.split("/").pop();
   const dir = row.path.slice(0, -name.length - 1);
-  const what = row.was ? `was ${row.was}` : row.gone ? "deleted" : row.new ? "new" : "";
+  const what = row.clash ? "conflict" : row.was ? `was ${row.was}` : row.gone ? "deleted" : row.new ? "new" : "";
   const counts = `<span class="diff-add">+${row.added}</span> <span class="diff-del">-${row.removed}</span>`;
   return `<div class="change-row${chosen === `${from} ${row.path}` ? " is-active" : ""}">
     <button type="button" class="change-open" data-change="${escapeHtml(row.path)}" data-from="${from}" title="${escapeHtml(row.path)}"${chosen === `${from} ${row.path}` ? ' aria-current="true"' : ""}>
@@ -98,7 +98,7 @@ export function changesHtml(list, chosen = "", { git = false } = {}) {
   }
   if (git && list.git().length) {
     parts.push(`<div class="change-head"><span>Since the last commit (${list.git().length})</span></div>`,
-      rowsHtml(list.git().map((f) => ({ path: f.path, added: f.added, removed: f.deleted, new: /A|\?/.test(f.status), gone: /D/.test(f.status) })), "git", chosen, false, command));
+      rowsHtml(list.git().map((f) => ({ path: f.path, added: f.added, removed: f.deleted, new: /A|\?/.test(f.status), gone: /D/.test(f.status), clash: /U|AA|DD/.test(f.status) })), "git", chosen, false, command));
   }
   return parts.join("");
 }
@@ -132,7 +132,7 @@ export function createDiffPane(host, list) {
   let view = null;
   let shown = "";
   let turn = 0;
-  let line = 1; // of the first change
+  let line = () => 1; // where the person is: at the first change, or where they have pressed or gone with F7 since
   const lines = (text) => (text ?? "").replace(/\r\n?/g, "\n");
 
   function clear(words = "") {
@@ -172,8 +172,9 @@ export function createDiffPane(host, list) {
       cm.EditorView.contentAttributes.of({ "aria-label": `${path}, before and after. F7 goes to the next change` })];
     const collapseUnchanged = { margin: 3, minSize: 6 };
     if (texts.before === null || texts.now === null) {
-      line = 1; // new or deleted: there is nothing to compare it with
-      view = new cm.EditorView({ parent: place, state: cm.EditorState.create({ doc: texts.now === null ? before : now, extensions: common }) });
+      const one = new cm.EditorView({ parent: place, state: cm.EditorState.create({ doc: texts.now === null ? before : now, extensions: common }) });
+      view = one; // new or deleted: there is nothing to compare it with
+      line = () => one.state.doc.lineAt(one.state.selection.main.head).number;
       return;
     }
     if (place.clientWidth > 1000) {
@@ -184,8 +185,8 @@ export function createDiffPane(host, list) {
     const b = view.b || view;
     const first = cm.getChunks(b.state)?.chunks[0];
     const at = Math.min(first?.fromB ?? 0, b.state.doc.length);
-    line = b.state.doc.lineAt(at).number;
+    line = () => b.state.doc.lineAt(b.state.selection.main.head).number;
     b.dispatch({ selection: { anchor: at }, effects: cm.EditorView.scrollIntoView(at, { y: "center" }) });
   }
-  return { show, clear, line: () => line };
+  return { show, clear, line: () => line() };
 }

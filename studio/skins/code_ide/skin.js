@@ -736,6 +736,7 @@ export async function mount(sdk, container, ctx) {
       });
       const left = fromDisk ? null : saveConflict.kept(data.path, data);
       const stays = Boolean(left) && left === currentFile;
+      const same = currentFile?.path === data.path;
       currentFile = left || {
         path: data.path,
         content: data.content,
@@ -749,7 +750,10 @@ export async function mount(sdk, container, ctx) {
       };
       highlightRange = null;
       const text = left ? left.text : data.content;
-      if (textarea.value !== text) textarea.value = text;
+      if (textarea.value !== text) {
+        if (box && same) box.renewed(text);
+        else textarea.value = text;
+      }
       box?.opened(data.path);
       box?.setHidden(data.hidden_lines);
       if (!stays) {
@@ -767,7 +771,7 @@ export async function mount(sdk, container, ctx) {
       updateEditorHeader(sdk.getState());
       renderGutter();
       if (activeTab === "preview") refreshPreview();
-      sdk.ui.emitLocal("file_shown", { path: data.path });
+      sdk.ui.emitLocal("file_shown", { path: data.path, again: fromDisk && same });
       return { ok: true, path: data.path, revision: currentFile.revision };
     } catch (err) {
       statusLeft.textContent = `Open failed: ${err.message}`;
@@ -792,6 +796,7 @@ export async function mount(sdk, container, ctx) {
         autoMountHot: true,
         preserveSlot: true,
         expectedHash: hash,
+        storeLater: Boolean(box), // the older page shows how the model server took it
       });
       const from = file.path;
       file.path = to;
@@ -803,7 +808,7 @@ export async function mount(sdk, container, ctx) {
       saveConflict.saved(file);
       undoHere.saved(file, from);
       const mbr = res.mid_bus_receipt;
-      if (box) statusLeft.textContent = `Saved ${file.path}${res.brick ? ". The model has the new text" : ""}`;
+      if (box) statusLeft.textContent = `Saved ${file.path}`;
       else if (mbr && mbr.back_count > 0) {
         statusLeft.textContent = `✓ MID-BUS PATCHED ${file.path} (slot #${mbr.slot_num}/${mbr.total_bricks} · ${mbr.patch_extract_ms}ms) · ${mbr.front_count} front + ${mbr.back_count} back UNTOUCHED (0ms · RoPE ${mbr.compose_ms}ms)`;
       } else {
@@ -2909,7 +2914,9 @@ export async function mount(sdk, container, ctx) {
   });
   const unsubOpen = sdk.ui.onLocal("open_file", async ({ path, stay = false, line, column, length }) => {
     sdk.ui.openTab("editor");
-    const { ok } = path === currentFile?.path && line ? { ok: true } : await openFile(path);
+    const here = path === currentFile?.path && Boolean(line);
+    if (here) sdk.ui.emitLocal("file_shown", { path }); // its tab comes to the front, also from the preview
+    const { ok } = here ? { ok: true } : await openFile(path);
     if (ok && box && line) box.select({ line, column, length });
     if (ok && box && !stay) textarea.focus();
   });

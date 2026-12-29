@@ -25,9 +25,11 @@ Pure Python stdlib + `kvlink.os_core.crosscheck` (zero `torch`, zero `numpy`).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+import bisect
 import hashlib
 import http.client
+import itertools
 import json
 import os
 from pathlib import Path
@@ -36,7 +38,10 @@ import time
 import urllib.parse
 from typing import Any, Literal, Mapping, Optional, Sequence
 
+from kvlink.shown_name import shown_name
+from kvlink.studio import too_long
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, MIN_THINKING_MAX_TOKENS
+from kvlink.studio.cut_note import cut_at_line
 
 from .backend_discovery import compute_effective_max_tokens, query_max_model_len
 from .crosscheck import (
@@ -102,6 +107,9 @@ _MAX_TOKENS_ASSIGN_RE = re.compile(
 )
 _BANNED_BUDGET_RE = re.compile(r"\bthinking_token_budget\b", re.IGNORECASE)
 _INSECURE_BIND_RE = re.compile(r"""(?:host|bind)\s*[:=]\s*["']?0\.0\.0\.0["']?""", re.IGNORECASE)
+NO_MODEL = "No model has read it: only three known mistakes in settings were searched for (a small max_tokens, thinking_token_budget, a server open to the network). For a real check start with --sidecar URL"
+PATIENCE_S = 900.0  # as long as a whole run of the agent may take: the answer comes in one piece, and a model that thinks about large files needs minutes
+AROUND = 2_000  # tokens for the words around the files in the request; they are about 800
 
 
 @dataclass(frozen=True)
@@ -178,8 +186,17 @@ class RedTeamReport:
     audit_path: Optional[str] = None
     error: Optional[str] = None
 
+    def partly(self, not_read: Sequence[str]) -> RedTeamReport:
+        """The same after a check that has not seen all: each file is named, and it does not say PASS."""
+        if not not_read:
+            return self
+        left = RedTeamFinding("INFO", ", ".join(map(shown_name, not_read)), "Not read, or only its beginning: there was no room for it", "Check it by itself: /check FILE")
+        return replace(self, verdict="WARN" if self.verdict == "PASS" else self.verdict, findings=(*self.findings, left))
+
     def format_summary(self) -> str:
         top = f"[/check {self.verdict}] {self.artifact_label} ({len(self.findings)} finding(s), {self.source}, {self.elapsed_ms:.0f}ms)"
+        if self.source == "local_static_fallback":
+            top += f". {NO_MODEL}"
         if not self.findings:
             return top
         lines = [top]
@@ -206,6 +223,28 @@ class RedTeamReport:
             "error": self.error,
             "summary": self.format_summary(),
         }
+
+
+def what_fits(texts: Mapping[str, str], sidecar_url: Optional[str], *, model: Optional[str] = None) -> tuple[str, list[str]]:
+    """The files as one text, and the names of those of which not all is in it. How much fits, the server of the second reader says; without
+    one, or if it does not say, everything goes along."""
+    whole = query_max_model_len(sidecar_url, model=model) if sidecar_url else None
+    room = 3 * max(0, whole - MIN_THINKING_MAX_TOKENS - AROUND) if whole else None  # letters: code has 3 to 4 for each token. One outside of ASCII, as in Japanese, can be a token itself, and counts as 3
+    size = lambda t: len(t) if t.isascii() else sum(1 if c.isascii() else 3 for c in t)  # noqa: E731
+    out: list[str] = []
+    not_read: list[str] = []
+    for name, text in texts.items():
+        head = f"# FILE: {shown_name(name)}\n" if len(texts) > 1 else ""
+        if room is not None and size(head) + size(text) > room:
+            not_read.append(name)
+            if out or room <= size(head):
+                continue  # a smaller one behind it may fit
+            fits = bisect.bisect_right(list(itertools.accumulate(map(size, text))), room - size(head))
+            text = cut_at_line(text, fits, of="this file")
+        out.append(head + text)
+        if room is not None:
+            room = max(0, room - size(out[-1]) - 2)
+    return "\n\n".join(out), not_read
 
 
 def _extract_artifact_text(diff_or_config: str | Mapping[str, Any]) -> tuple[str, bool]:
@@ -528,7 +567,7 @@ def run_blind_red_team_check(
     artifact_label: str = "diff_or_config",
     max_tokens: int = DEFAULT_THINKING_MAX_TOKENS,
     reasoning_effort: str = "low",
-    timeout_s: float = 45.0,
+    timeout_s: float = PATIENCE_S,
     api_key: Optional[str] = None,
     audit_dir: Optional[str | Path] = None,
 ) -> RedTeamReport:
@@ -620,6 +659,7 @@ def run_blind_red_team_check(
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     if not (200 <= http_status < 300) or not isinstance(resp_obj, Mapping):
+        too_much = not (200 <= http_status < 300) and too_long.read(http_status, raw_text) is not None
         return RedTeamReport(
             ok=False,
             verdict="FAIL",
@@ -628,7 +668,8 @@ def run_blind_red_team_check(
                     severity="HIGH",
                     line_or_key="sidecar",
                     issue=f"Sidecar returned HTTP {http_status}",
-                    fix="Inspect sidecar logs and ensure /v1/chat/completions supports json_schema.",
+                    fix="This is longer than the second model takes: check fewer files, or name one." if too_much
+                    else "Inspect sidecar logs and ensure /v1/chat/completions supports json_schema.",
                 ),
             ),
             source="sidecar_error",

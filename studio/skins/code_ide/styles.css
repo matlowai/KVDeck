@@ -722,6 +722,7 @@
   .ide-statusbar { font-size: 12px; gap: 8px; }
   .ide-statusbar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ide-statusbar #ide-status-left { flex: 1 1 0; }
+  .ide-statusbar:has(#ide-status-memory:not([hidden])) #ide-status-left { flex: 1 0 40%; } /* "Saved" or why not. What the model has of the file gives way */
   .ide-statusbar #ide-status-branch { display: none; }
   .ide-statusbar span:last-child { flex: 0 1 auto; max-width: 45%; }
   .ide-ctx-btn { font-size: 15px; }

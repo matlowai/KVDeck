@@ -34,6 +34,14 @@ export function smallestChange(from, to) {
   return { from: start, to: from.length - end, insert: to.slice(start, to.length - end) };
 }
 
+/** Each place that differs by itself, as CodeMirror finds them (12 ms for 6,300 lines). What stands between two of them stays where it is too. */
+export function changesBetween({ EditorState, unifiedMergeView, getChunks }, from, to) {
+  const state = EditorState.create({ doc: to, extensions: unifiedMergeView({ original: from }) });
+  const changes = getChunks(state).chunks.flatMap(({ fromA, fromB, changes: parts }) =>
+    parts.map((c) => ({ from: fromA + c.fromA, to: fromA + c.toA, insert: to.slice(fromB + c.fromB, fromB + c.toB) })));
+  return EditorState.create({ doc: from }).update({ changes }).newDoc.toString() === to ? changes : smallestChange(from, to) || [];
+}
+
 /** Two or four blanks, or a Tab: what the lines of this text begin with. Without any: two. */
 export function indentOf(text) {
   const steps = new Map();
@@ -61,6 +69,17 @@ export function nameAt(line, at) {
   }
   return null;
 }
+
+/** Whether `take`, a command of CodeMirror, would do something and leave the text as it is. It is tried on a stand-in, so nothing happens. */
+export function changesNothing(take, { state }) {
+  let now = state;
+  const did = take({ state, dispatch: (...specs) => { now = now.update(...specs).state; } });
+  return did && now.doc.eq(state.doc);
+}
+
+/** Whether plain words stand here: in a text, or in a comment. The list of words does not come by itself then, as in VS Code: "harbour" and Enter
+ * would become the "Harbour" from above, without a new line. Ctrl+Space brings it everywhere. */
+export const amongWords = ({ syntaxTree }, path, { state, pos }) => isMarkup(path) || /comment/i.test(syntaxTree(state).resolveInner(pos, -1).name);
 
 /** Which lines of `a` and `b` are the same, in order: [[i, j], ...] (longest common sequence). */
 function sameLines(a, b) {
@@ -238,6 +257,7 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
     place({ line: line.number, column: head - line.from + 1, cursors: selection.ranges.length, selected: empty ? 0 : selected, language, indent: view.state.facet(cm.indentUnit), path });
   }
 
+  const words = (at) => (at.explicit || !amongWords(cm, path, at) ? cm.completeAnyWord(at) : null); // made once: CodeMirror knows its sources again by that
   const box = document.createElement("div");
   box.className = "code-box";
   field.after(box);
@@ -254,7 +274,7 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
         cm.highlightSpecialChars(), cm.drawSelection(), cm.dropCursor(), cm.highlightActiveLine(), cm.rectangularSelection(), cm.crosshairCursor(),
         cm.indentOnInput(), cm.bracketMatching(), cm.closeBrackets(), cm.autocompletion(), cm.highlightSelectionMatches(), cm.search({ top: true }), howMany(cm), EditorState.phrases.of(WORDS),
         EditorState.allowMultipleSelections.of(true),
-        EditorState.languageData.of(() => [{ autocomplete: cm.completeAnyWord }]),
+        EditorState.languageData.of(() => [{ autocomplete: words }]),
         parts.language.of([]), parts.rights.of([]), parts.wrap.of([]), parts.indent.of([]), parts.name.of([]),
         cm.placeholder("Open a file at the left. Its text appears here."),
         EditorView.updateListener.of((u) => {
@@ -344,6 +364,11 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
       view.requestMeasure({ read: () => {}, write: () => { view.scrollDOM.scrollTop = top; } });
       await setLanguage(now);
     },
+    /** Somebody else has written the file that is open: its new text. The cursor stays at its words, and these where they are on the screen. */
+    renewed(text) {
+      const changes = view.state.changes(changesBetween(cm, field.value, text));
+      change({ changes, effects: view.scrollSnapshot().map(changes) });
+    },
     /** What of the file the model has: the tier of its brick, or "". */
     setTier(name) {
       if ((view.state.field(tier)?.tier || "") !== (name || "")) change({ effects: setTier.of(name || null) });
@@ -365,7 +390,8 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
     select({ line, column = 1, length = 0 }) {
       const { from, to } = view.state.doc.line(Math.max(1, Math.min(line, view.state.doc.lines)));
       const anchor = Math.min(from + column - 1, to);
-      change({ selection: { anchor, head: Math.min(anchor + length, to) }, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
+      const all = cm.EditorSelection.range(anchor, Math.min(anchor + length, to));
+      change({ selection: all, effects: EditorView.scrollIntoView(all, { y: "center" }) }); // all of it, not only where it begins
     },
     /** Where the cursor is, and the name there. */
     here() {
@@ -419,6 +445,9 @@ function howMany(cm) {
 /** The keys that people know from VS Code. What the editor uses does not reach the page: Alt+Up is the previous talk there. */
 function keysOf(cm, keymap, toggleWrap, go) {
   const run = (fn) => (view) => { fn(view); return true; };
+  // The list of words offers what stands there already too. Enter would take that and make no new line, so the list goes first
+  const [take, close] = ["Enter", "Escape"].map((key) => cm.completionKeymap.find((k) => k.key === key).run);
+  const endLine = { key: "Enter", run: (view) => { if (changesNothing(take, view)) close(view); return false; } };
   const keys = [
     { key: "Mod-f", run: cm.openSearchPanel },
     { key: "Mod-h", run: run((view) => { cm.openSearchPanel(view); view.dom.querySelector(".cm-search [name=replace]")?.focus(); }) },
@@ -439,6 +468,7 @@ function keysOf(cm, keymap, toggleWrap, go) {
     { key: "F12", run: run(() => go("defined")), shift: run(() => go("used")) },
   ].map((k) => ({ ...k, stopPropagation: true, preventDefault: true }));
   return [
+    cm.Prec.highest(keymap.of([endLine])), // before the keys of the list itself
     cm.Prec.high(keymap.of(keys)),
     keymap.of([...cm.closeBracketsKeymap, ...cm.completionKeymap, ...cm.searchKeymap, ...cm.foldKeymap, ...cm.defaultKeymap, cm.indentWithTab]),
   ];

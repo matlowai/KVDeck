@@ -46,7 +46,11 @@ export function createTyping(send) {
   };
 }
 
-export function createTerminalPanel({ store = globalThis.localStorage } = {}) {
+/** Terminals in which a program has ended: the shell waits for a line again. */
+export const justEnded = (before, now) => now.filter((t) => !t.runs && before.some((b) => b.id === t.id && b.runs)).map((t) => t.id);
+
+/** `over()`: a command of a terminal is over, and it may have changed files. */
+export function createTerminalPanel({ store = globalThis.localStorage, over = () => {} } = {}) {
   const $ = (id) => document.getElementById(id);
   const mine = new Map(); // id -> {term, fit, host, type}
   const coming = new Map(); // id -> a promise for that: xterm.js is loaded with the first one
@@ -119,7 +123,12 @@ export function createTerminalPanel({ store = globalThis.localStorage } = {}) {
     one.term.loadAddon(new WebLinksAddon(follow));
     one.term.open(one.host);
     const type = createTyping((text) => post("type", { id, text }));
-    one.type = (text) => one.old || type(text); // a program had asked the terminal something (vim does): xterm.js would answer again, at the prompt
+    one.type = (text) => {
+      if (one.old) return;
+      type(text);
+      // Of a longer command the end is told (`justEnded`). KVDeck looks 0.3 seconds after the line whether one runs, so after 0.5 that is known here
+      if (text.includes("\r")) setTimeout(() => list.find((t) => t.id === id)?.runs || over(), 500);
+    }; // a program had asked the terminal something (vim does): xterm.js would answer again, at the prompt
     one.term.onData(one.type);
     one.term.onBinary(one.type);
     one.term.onResize(({ cols, rows }) => types && post("size", { id, cols, rows }).catch(() => {}));
@@ -185,7 +194,9 @@ export function createTerminalPanel({ store = globalThis.localStorage } = {}) {
       [types, why] = [got.types, got.why];
       if (why && active !== "output") show("output");
     } else if (got.terminals) {
+      const ended = justEnded(list, got.terminals);
       list = got.terminals;
+      if (ended.length) over();
       for (const [id, m] of mine) if (!list.some((t) => t.id === id)) { m.term.dispose(); m.host.remove(); mine.delete(id); coming.delete(id); delete place[id]; }
       if (!list.some((t) => t.id === active) && active !== "output") active = "";
       if (!list.length && wanted && types && !why) begin();

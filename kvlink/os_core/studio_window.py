@@ -291,6 +291,8 @@ class StudioWindow(StudioAgent):
             arg = self.kernel.guardrails.canonicalize_path(arg)[1]
         brick = next((b for b in [*self._files(), *self.kernel.vault_bricks.values()] if arg in (b.get("file"), b.get("source_file"))), None)
         if brick is None:
+            if (self.kernel.workspace_root / arg).is_file() and not self.kernel.model_may_see(arg):  # it is never loaded, and a yes to read it ends with the answer
+                raise ValueError(f"{shown_name(arg)} is hidden from models and not loaded. What an answer has told about it stays in this conversation; /new begins one without it.")
             raise ValueError(f"{shown_name(arg)} is not loaded. /files shows what is.")
         res = self.kernel.forget_brick(str(brick["id"]))
         said = str(res.get("error") or f"{shown_name(arg)} is forgotten. {res.get('stays') or ''}")

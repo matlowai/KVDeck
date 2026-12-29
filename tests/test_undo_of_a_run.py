@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 import pytest
 
@@ -73,3 +75,98 @@ def test_a_text_that_came_later_stays_and_is_named(kernel):
     said = [kernel.undo_event() for _ in range(3)]
     assert text(kernel, "a") == "MINE\n"
     assert any(r.get("code") == "CHANGED_SINCE" and "a.py" in r["error"] for r in said)
+
+
+@pytest.mark.parametrize("whole_run", [False, True])
+def test_a_command_does_not_claim_what_undo_wrote_meanwhile(kernel, tmp_path, whole_run):
+    """Two conversations: one runs a long command, and in that time the person takes back what the other one changed."""
+    run(kernel, call("edit_file", path="src/a.py", old_text="A = 1", new_text="A = 2"))
+    first = next(e for e in reversed(kernel.undo_stack) if e["revert"].get("wrote"))
+    began, go = tmp_path / "began", tmp_path / "go"
+    other = threading.Thread(target=run, args=(kernel, call("run_command", command=f"touch {began}; until [ -e {go} ]; do sleep 0.05; done; echo x > made.txt; echo 'C = 3' > src/c.py")))
+    other.start()
+    try:
+        until = time.monotonic() + 30
+        while not began.exists() and time.monotonic() < until:
+            time.sleep(0.02)
+        assert (kernel.agent_runs.undo(first["run"]) if whole_run else kernel.undo_event(first["id"]))["ok"] and text(kernel, "a") == "A = 1\n"
+    finally:
+        go.touch()
+        other.join(60)
+    step = next(e for e in reversed(kernel.undo_stack) if e["revert"].get("wrote") and not e["reverted"])
+    assert step["run"] != first["run"] and sorted(f["path"] for f in step["revert"]["files"]) == ["made.txt", "src/c.py"]
+    assert kernel.undo_event(step["id"])["ok"] and text(kernel, "a") == "A = 1\n" and text(kernel, "c") == "C = 1\n" and not (kernel.workspace_root / "made.txt").exists()
+
+
+def meanwhile(kernel, tmp_path, does, then):
+    """The agent runs a command. When it has begun the person `does` something, and after that the command goes on with `then`. The step of the command."""
+    began, go = tmp_path / "began", tmp_path / "go"
+    other = threading.Thread(target=run, args=(kernel, call("run_command", command=f"touch {began}; until [ -e {go} ]; do sleep 0.05; done; {then}")))
+    other.start()
+    try:
+        until = time.monotonic() + 30
+        while not began.exists() and time.monotonic() < until:
+            time.sleep(0.02)
+        does()
+    finally:
+        go.touch()
+        other.join(60)
+    return next(e for e in reversed(kernel.undo_stack) if e["revert"].get("command") and not e["reverted"])
+
+
+@pytest.mark.parametrize("what", ["Undo", "save"])
+@pytest.mark.parametrize("then", ["mv src lib", "rm src/a.py", "echo more >> src/a.py", "gzip src/a.py", "tar cf all.tar src && rm -r src", "chmod +x src/a.py"])
+def test_what_kvdeck_wrote_meanwhile_comes_back_after_the_command_changed_it(kernel, tmp_path, what, then):
+    """The command goes on and moves, changes or deletes the file that the person has just saved or taken back. Undo of the command brings that text back."""
+    run(kernel, call("edit_file", path="src/a.py", old_text="A = 1", new_text="A = 2"))
+    first = next(e for e in reversed(kernel.undo_stack) if e["revert"].get("wrote"))
+    now = "A = 1\n" if what == "Undo" else "MINE\n"
+    step = meanwhile(kernel, tmp_path, lambda: kernel.undo_event(first["id"]) if what == "Undo" else kernel.write_file("src/a.py", now), then)
+    assert "src/a.py" in kernel.agent_runs._changes(step["run"])[0]  # so the person sees it in the list of changes too
+    assert kernel.undo_event(step["id"])["ok"] and [text(kernel, n) for n in "abc"] == [now, "B = 1\n", "C = 1\n"]
+    root = kernel.workspace_root
+    assert not (root / "src/a.py").stat().st_mode & 0o100 and {p.name for p in root.rglob("*") if p.is_file() and ".kv" not in str(p)} == {"a.py", "b.py", "c.py"}
+
+
+def test_a_command_does_not_claim_rights_that_undo_has_set_meanwhile(kernel, tmp_path):
+    run(kernel, call("run_command", command="chmod +x src/b.py"))
+    first = next(e for e in reversed(kernel.undo_stack) if e["revert"].get("wrote"))
+    step = meanwhile(kernel, tmp_path, lambda: kernel.undo_event(first["id"]), "echo x > made.txt")
+    assert [f["path"] for f in step["revert"]["files"]] == ["made.txt"]
+
+
+def test_what_the_command_of_another_agent_changed_after_a_save_is_not_claimed(kernel, tmp_path):
+    def both():
+        kernel.write_file("src/a.py", "MINE\n")
+        run_beside(kernel, "echo more >> src/a.py")
+
+    def run_beside(k, command):
+        from kvlink.studio.coding_tools import CodingToolbox
+
+        box = CodingToolbox(k, auto_approve_writes=True, auto_approve_commands=True)
+        box.run = k.agent_runs.begin("another")
+        with k.steps_of_an_agent(box.run):
+            box.execute("run_command", {"command": command})
+        k.agent_runs.end(box.run)
+
+    step = meanwhile(kernel, tmp_path, both, "echo x > made.txt")
+    assert [f["path"] for f in step["revert"]["files"]] == ["made.txt"] and text(kernel, "a") == "MINE\nmore\n"
+
+
+def test_an_undo_that_fails_half_way_leaves_the_command_its_change(kernel, tmp_path, monkeypatch):
+    run(kernel, call("run_command", command="echo 'A = 2' > src/a.py; echo 'B = 2' > src/b.py"))
+    first, real, tries = next(e for e in reversed(kernel.undo_stack) if e["revert"].get("wrote")), kernel._put_file, []
+
+    def full(*a, **kw):
+        tries.append(a)
+        if len(tries) == 2:
+            raise OSError(28, "No space left on device")
+        return real(*a, **kw)
+
+    def does():
+        monkeypatch.setattr(kernel, "_put_file", full)
+        assert not kernel.undo_event(first["id"])["ok"]
+        monkeypatch.setattr(kernel, "_put_file", real)
+
+    step = meanwhile(kernel, tmp_path, does, "echo 'A = 3' > src/a.py")
+    assert kernel.undo_event(step["id"])["ok"] and text(kernel, "a") == "A = 2\n"
