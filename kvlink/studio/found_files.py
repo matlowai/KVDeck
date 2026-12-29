@@ -135,11 +135,14 @@ def load_for(kernel: Any, question: str, view: Any, health: Mapping[str, Any], h
     }
 
 
+MANY = 5000  # files that are counted one by one, each against the rules of what may be seen: half a second. The model only needs to know that there are many
+
+
 def the_project(name: str, files: int, shown: int, search: str, read: str) -> str:
     """Without this line a model that sees no file says that there is none, or that something does not exist, and does not look.
-    `read` empty: it has no tools for this answer. Told to look all the same, it wrote its search down in place of the answer."""
-    has = f"PROJECT: the folder {shown_name(name)} with {files:,} files. "
-    if shown >= files:
+    `files`: more than `MANY` stands for any larger number. `read` empty: it has no tools for this answer. Told to look all the same, it wrote its search down in place of the answer."""
+    has = f"PROJECT: the folder {shown_name(name)} with {f'more than {MANY:,}' if files > MANY else f'{files:,}'} files. "
+    if shown >= files and files <= MANY:
         return has + "All of them are in front of you."
     if not read:
         return has + (f"Only {shown:,} of them are in front of you" if shown else "None of them is in front of you") + ", and you cannot open others for this answer."

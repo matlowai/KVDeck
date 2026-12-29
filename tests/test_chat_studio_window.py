@@ -112,7 +112,7 @@ def test_mount_forget_undo_and_new(ws: Path, texts: Texts) -> None:  # noqa: F81
     said = window(ws, texts, "/mount calc.py", "/bus", "/mount not.py", "/forget calc.py", "/bus", "Repair", "/undo", "/new", "Hello", "/soul", "/help", "/tree", "/reload", "/settings")
     assert "Loaded calc.py." in said and "Workspace file not found: not.py" in said and "calc.py is forgotten." in said and "No file is loaded." in said
     assert (ws / "calc.py").read_text() == CODE and "Taken back: " in said and "Repaired." not in json.dumps(texts.asked[-1])
-    assert said.count("is not in this window yet") == 3 and "/undo" in said and "hide_keys" in said
+    assert "has no souls" in said and "nothing to load again" in said and "is not in this window yet" not in said and "/undo" in said and "hide_keys" in said
 
 
 def test_a_server_that_goes_away_does_not_end_the_window(ws: Path, texts: Texts, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
@@ -308,8 +308,8 @@ def test_the_first_screen_says_which_conversation_and_which_model(ws: Path, text
 
 def test_a_command_that_nobody_has_is_not_said_to_be_elsewhere(ws: Path, texts: Texts) -> None:  # noqa: F811
     (ws / "sub").mkdir()
-    said = window(ws, texts, "/clear", "/fork", "/mount sub")
-    assert "Unknown command: /clear." in said and "/fork is not in this window yet" in said and "sub is a folder." in said
+    said = window(ws, texts, "/clear", "/watch", "/mount sub")
+    assert "Unknown command: /clear." in said and "/watch is not in this window yet" in said and "sub is a folder." in said
 
 
 def test_whether_commands_are_asked_about_can_be_set_here(ws: Path, texts: Texts) -> None:  # noqa: F811

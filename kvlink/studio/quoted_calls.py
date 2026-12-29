@@ -17,8 +17,8 @@ A server can also find a call in the thinking, which it ends there. So right beh
 
 A call that is quoted as plain text looks like a real one, and only the server knows better: Qwen4 begins its own calls with a single token (all of 14,923) and
 writes the ones that it quotes in letters (all of 329). Our build of Flare goes by that and says so in the reply (`BY_TOKEN`). Then
-Studio's coding agent reads no call out of its text. The older agent of `kvdeck chat`'s window goes on reading: it describes the form of a call in its prompt,
-and Qwen4 copies that in letters also when it means the call (in all of 16 runs, December 28, 2026).
+Studio's coding agent reads no call out of its text. The older agent of `kvdeck chat`'s window goes on reading: with stored files Qwen4 writes
+most of the calls that it means there in letters (380 of 566, December 28, 2026). Not because the prompt describes their form: that alone did it in 0 of 320.
 """
 from __future__ import annotations
 

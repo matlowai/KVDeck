@@ -22,7 +22,7 @@ from typing import Any, Callable, Iterator, Optional, TextIO
 
 from kvlink.shown_name import plain_text, shown_name
 from kvlink.studio import load_here, talks
-from kvlink.studio.adapters import split_model_spec
+from kvlink.studio.adapters import AUTO_COMPOSE_MODE, COMPOSE_MODES, split_model_spec
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.loading import Loader
 from kvlink.switches import by_command
@@ -42,26 +42,42 @@ COMMANDS = (
     ("/keep", "you have seen all that /diff all shows, also from other conversations, and keep it: /diff all begins anew, and /undo leaves it alone"),
     ("/talks [NUMBER]", "show the conversations of this project, or go on with one of them"),
     ("/new", "begin a new conversation; loaded files stay"),
+    ("/tree", "show the questions of this conversation with their numbers, and what branches off from it"),
+    ("/fork [NUMBER]", "go on in a copy of this conversation, whole or up to that question. The one before stays as it is"),
+    ("/rewind [NUMBER]", "take the last question and its answer out of the conversation, or all behind that number. /undo brings them back"),
+    ("/notes [FILE]", "show what the agent has noted in this conversation, or only what is about FILE"),
     ("/load FILE", "put a file in front of the model from the start. The agent also finds and reads files by itself"),
-    ("/files", "show what is loaded"),
+    ("/files", "show what is loaded. /files join: how these are joined, and how else they can be"),
+    ("/yoink FILE", "put a loaded file away; /back FILE loads it again, /back alone those that had to leave a full card"),
     ("/forget FILE", "take a loaded file out for good, with all that was stored behind it"),
     ("/model [NUMBER or NAME]", "show the models that can answer, or change to one"),
     ("/think", "show or hide what the model thinks"),
+    ("/status", "show which model answers, how full its room is, and how commands run"),
     ("/settings [NAME on|off]", "show or change a setting; /settings commands ask|auto: whether the agent asks before each command"),
+    ("/check", "run the checks of this project (.kvstudio/class.json). /canary checks the model server"),
     ("/quit", "end"),
 )
 ELSEWHERE = f"is not in this window yet. The older agent has it: start {SWITCH}=old kvdeck chat"
 IS_NEW = (f"New: this window has the coding agent of KVDeck Studio, which answers single questions already. "
           f"Conversations from before: kvdeck chat -c goes on with the last one. The agent from before: {SWITCH}=old kvdeck chat")
-OF_THE_OLDER = frozenset((  # `KVOSRuntime.handle_slash_command`
-    "soul wrap rewind ask status mcp check canary core tree fork switch bookmark diff-branch gc ast-mount yoink notes reload-brick back reload compact compact-auto watch"
-).split())
+OF_THE_OLDER = frozenset("ask bookmark diff-branch gc ast-mount compact-auto watch".split())  # `KVOSRuntime.handle_slash_command`
+_NO_CORE = "The agent of this window has no souls and no memory core. What it should know about you and the project goes into AGENTS.md or CLAUDE.md, which it gets with each question."
+NOT_NEEDED = {  # commands of the older window for which there is nothing to connect: what is so instead
+    "soul": f"{_NO_CORE} The older agent has them: start {SWITCH}=old kvdeck chat",
+    "core": f"{_NO_CORE} The older agent has them: start {SWITCH}=old kvdeck chat",
+    "wrap": f"There is nothing to wrap up here: each answer is kept at once, and /talks or kvdeck chat -c goes on with a conversation. {_NO_CORE}",
+    "compact": "There is nothing to shorten by hand here. A question takes your earlier questions and answers along, as far as there is room, and not all that was read and run for them. "
+               "/rewind takes the last ones out, /new begins without any.",
+    "mcp": f"The agent of this window does not call the tools of MCP servers. Those that are set on the page are for the page's chat. The older agent calls them: start {SWITCH}=old kvdeck chat",
+    "reload": "There is nothing to load again here: AGENTS.md, CLAUDE.md, skills and commands of your own are read anew with each question.",
+}
+CAME_LATER = frozenset("tree fork rewind notes yoink back status check canary".split()) | NOT_NEEDED.keys()  # a command of the person with such a name was there first
 
 
 LAST = 60  # letters of the last question in the first screen, so that it stays one line
 SAYS_ENOUGH = 20  # letters of a first question. After a shorter one ("hi") the list shows the last question too
 ENDS = 3  # lines of the last answer when a conversation goes on: enough to know where one was
-SAME = {"mount": "load", "bus": "files", "talk": "talks", "models": "model"}  # the names in the older window, and slips
+SAME = {"mount": "load", "bus": "files", "talk": "talks", "switch": "talks", "models": "model", "note": "notes", "reload-brick": "back"}  # the names in the older window, and slips
 
 
 def _broke(exc: BaseException) -> str:
@@ -188,7 +204,7 @@ class StudioWindow(StudioAgent):
 
     def _files(self) -> list[dict[str, Any]]:
         k = self.kernel
-        return [b for b in list(k.active_bricks) if not k._is_auto_anchor(b)]
+        return [b for b in list(k.active_bricks) if not k._is_auto_anchor(b) and b.get("tier") != "W0"]  # nor the notes of the agent
 
     def _model(self) -> str:
         with contextlib.suppress(Exception):  # the server is away
@@ -211,15 +227,17 @@ class StudioWindow(StudioAgent):
         name, _, arg = line.strip().removeprefix("/").partition(" ")
         name = SAME.get(name.lower(), name)
         do = getattr(self, f"_do_{name.lower()}", None)
-        if do is None and (own := self._own_command(name.lower(), arg.strip())) is not None:
+        if (do is None or name.lower() in CAME_LATER) and (own := self._own_command(name.lower(), arg.strip())) is not None:
             return own
+        if do is None and (why := NOT_NEEDED.get(name.lower())):
+            return {"ok": True, "output": _wrapped(why) if self.ansi else why}
         if do is None:
             return {"ok": False, "error": f"/{shown_name(name)} {ELSEWHERE}" if name.lower() in OF_THE_OLDER else f"Unknown command: /{shown_name(name)}. /help shows them all."}
         try:
             self._during = []
             said = do(arg.strip())
             said = "\n".join([said, *(line for line in dict.fromkeys(self._during) if line not in said)])
-            return {"ok": True, "output": said if name.lower() == "diff" or not self.ansi else _wrapped(said)}
+            return {"ok": True, "output": said if name.lower() in ("diff", "tree") or not self.ansi else _wrapped(said)}
         except (CutUnclear, PermissionError, FileNotFoundError, ValueError) as exc:
             why = str(exc)
         except Exception as exc:
@@ -272,10 +290,153 @@ class StudioWindow(StudioAgent):
         said = str(res.get("error") or f"{shown_name(arg)} is forgotten. {res.get('stays') or ''}")
         return "\n".join(filter(None, (said, res.get("soon"), res.get("elsewhere"))))
 
+    def _do_yoink(self, arg: str) -> str:
+        with contextlib.suppress(Exception):
+            arg = self.kernel.guardrails.canonicalize_path(arg)[1]
+        brick = next((b for b in self._files() if arg and arg in (b.get("file"), b.get("title"))), None)
+        if brick is None:
+            raise ValueError(f"{shown_name(arg)} is not loaded. /files shows what is." if arg else "Say which file: /yoink FILE")
+        self.kernel.evict_brick(str(brick["id"]), exact_only=True)
+        return f"Put {shown_name(arg)} away. /back {shown_name(arg)} loads it again."
+
+    def _do_back(self, arg: str) -> str:
+        """A file that was put away, or those that had to leave a full card, as the line on the page brings them back."""
+        k = self.kernel
+        if arg.lower() not in ("", "all", "list"):
+            return self._do_load(arg)
+        aside = k.files_aside(k.resolve_view(None, actor="human"))
+        if not aside:
+            return "No file had to leave the card. /back FILE loads one that you have put away."
+        if arg.lower() == "list":
+            return "\n".join(["Loaded, but not on the card now:", *(f"  {shown_name(f)}" for f in aside)])
+        return str(k.bring_back(aside)["text"])
+
     def _do_files(self, arg: str) -> str:
-        if arg:  # `/bus join NAME` of the older window
-            raise ValueError(f"/files shows what is loaded and takes no more words. How files are joined is set on the page, or by the older agent: {SWITCH}=old kvdeck chat")
+        if arg.split()[:1] == ["join"]:
+            return self._join(" ".join(arg.split()[1:]))
+        if arg:
+            raise ValueError("/files shows what is loaded and takes no more words but join, which shows or changes how files are joined.")
         return "\n".join(shown_name(str(b.get("file") or b.get("title") or b["id"])) for b in self._files()) or "No file is loaded."
+
+    def _join(self, how: str) -> str:
+        """The setting of the page for how loaded files are joined, `compose_mode`."""
+        k = self.kernel
+        known = (AUTO_COMPOSE_MODE, *COMPOSE_MODES)
+        if how and how not in known:
+            raise ValueError(f"{shown_name(how)} is no way to join files. There are: {', '.join(known)}. Nothing was changed.")
+        if how:
+            k.update_studio_config({"compose_mode": how})
+        return f"Loaded files are joined with: {k.compose_setting()} (now {k._mode_for(len(k._files_on_card()) + 1)})\nChoices: {', '.join(known)}. /files join NAME changes it."
+
+    def _do_status(self, _: str) -> str:
+        s, turns = self.status_summary(), self._turns()
+        files = s["mounted_bricks"]
+        return "\n".join((
+            f"Model: {shown_name(s['model'].rsplit('/', 1)[-1]) or 'unknown, the server does not say'} at {getattr(self.adapter, 'base_url', '') or 'no address'}",
+            f"Loaded: {files} file{'s' * (files != 1)}{f', ' + s['room'] if files else ''}",
+            f"This conversation: {len(turns)} question{'s' * (len(turns) != 1)}",
+            self._commands(),
+        ))
+
+    def _do_check(self, arg: str) -> str:
+        """The checks of the project, as "Check" on the page. The older window had a helper look at a file, which is a question here."""
+        if arg:
+            raise ValueError(f"/check runs the checks of the project and takes no file. To have {shown_name(arg)} looked at, ask for it.")
+        res = self.kernel.check_project()
+        if not res["checks"]:
+            return "\n".join(filter(None, [str(res["damage"] or ""), "This project has no checks (.kvstudio/class.json). To have the changes of the agent looked at, ask for it: Look at your changes again. What is wrong with them?"]))
+        found = [f"{shown_name(f['path'])}: {plain_text(f['text'])}" for f in res["findings"]]
+        return "\n".join(filter(None, [str(res["damage"] or ""), *found, f"{len(res['checks'])} check{'s' * (len(res['checks']) != 1)}, {len(found) or 'nothing'} found."]))
+
+    def _do_canary(self, _: str) -> str:
+        from .boot_canary import run_boot_canary
+
+        return run_boot_canary(str(getattr(self.adapter, "base_url", "") or ""), sidecar_url=None).format_cli()
+
+    # --- the questions of this conversation ---
+
+    def _turns(self) -> list[dict[str, Any]]:
+        return list((self.kernel.threads.get(self.tid) or {}).get("turns") or ())
+
+    def _up_to(self, arg: str, usual: int) -> int:
+        """How many questions stay: the number that the person has typed."""
+        there = len(self._turns())
+        if not there:
+            raise ValueError("This conversation has no question yet.")
+        if arg and not (arg.isdigit() and int(arg) <= there):
+            raise ValueError(f"There is no question {shown_name(arg)} in this conversation. /tree shows them with their numbers.")
+        return int(arg) if arg else there + usual
+
+    def _do_tree(self, arg: str) -> str:
+        if arg:
+            raise ValueError("/tree takes no more words. /talks NUMBER goes on with another conversation, /fork NUMBER with a copy of this one.")
+        rows = self._list()
+        self._talks_shown = [t.id for t in rows]  # the numbers below
+        width, thr = shutil.get_terminal_size().columns, self.kernel.threads.get(self.tid) or {}
+        turns = self._turns()
+        if not turns:
+            return "This conversation has no question yet."
+
+        def named(tid: Any) -> str:
+            n = next((n for n, t in enumerate(rows, 1) if t.id == tid), 0)
+            return f"{_begin(rows[n - 1].name if rows[n - 1].questions == 1 else f'{rows[n - 1].name} ... {rows[n - 1].last}', max(width - 40, 12))} (/talks {n})" if n else ""
+
+        lines = []
+        if of := named(thr.get("parent_id")):
+            lines.append(f"Branched off behind question {thr.get('fork_turn_index') or 0} of: {of}")
+        for n, turn in enumerate(turns, 1):
+            lines.append(f"{n:>4}  {_begin(turn.get('user'), max(width - 8, 12))}")
+            lines += [f"        branched off: {name}" for t in rows if (other := self.kernel.threads.get(t.id) or {}).get("parent_id") == self.tid and other.get("fork_turn_index") == n and (name := named(t.id))]
+        return "\n".join(["This conversation:", *lines, f"/fork {len(turns)} goes on from there in a copy, /rewind {len(turns) - 1} takes out what is behind it."])
+
+    def _do_fork(self, arg: str) -> str:
+        """As a branch on the page. The page finds the conversation that it had."""
+        k, gone = self.kernel, self.deleted()
+        n, there = self._up_to(arg, 0), len(self._turns())
+        before, mark = [str(b["file"]) for b in self._files() if b.get("file")], f"fork {self.tid}"
+        with k.steps_of_an_agent(who=mark):  # the files that come with it are no steps for /undo
+            name = next((t.name for t in self._list() if t.id == self.tid), "")
+            self.tid = str(k.fork_thread(self.tid, turn_count=n, on_page=False, title=f"Branch from question {n}: {_begin(name)}")["id"])
+            if n == there:  # with what was loaded since the last answer
+                here = {str(b.get("file")) for b in self._files()}
+                for file in (f for f in before if f not in here):
+                    with contextlib.suppress(CutUnclear, PermissionError, FileNotFoundError):  # gone or hidden since: it stays out
+                        self.load([file])
+        with k._lock:
+            k.undo_stack = [e for e in k.undo_stack if e.get("who") != mark]
+        k.time_machine.opened(self.tid, k.working_memory.snapshot())
+        self.open_here.now(self.tid)
+        what = "all of it" if n == there else f"its first {n} questions" if n > 1 else "its first question" if n else "nothing of it"
+        files = "" if n == there else " The files of the project stay as they are now."
+        return f"{gone}{' ' * bool(gone)}You go on in a copy of the conversation, with {what}.{files} The one before stays as it was: /tree names both."
+
+    def _do_rewind(self, arg: str) -> str:
+        """As "Rewind" on the page: the conversation, and not what its answers have changed in the project."""
+        k, gone = self.kernel, self.deleted()
+        n, turns = self._up_to(arg, -1), self._turns()
+        out = turns[n:]
+        if not out:
+            return f"Question {n} is the last one, so nothing was taken out."
+        k.rewind_thread(self.tid, n)
+        self.open_here.now(self.tid)
+        said = f"{'The last question and its answer are' if len(out) == 1 else f'The last {len(out)} questions and their answers are'} taken out of the conversation. /undo brings {'it' if len(out) == 1 else 'them'} back."
+        runs = [str((t.get("receipt") or {}).get("run") or "") for t in out]
+        if files := sorted({f for run in runs if run for f in k.agent_runs._changes(run)[0]}):
+            said += f" What {'it has' if len(out) == 1 else 'they have'} changed in the project stays: {_some(files)}. For that, /undo comes before /rewind."
+        return f"{gone}{' ' * bool(gone)}{said}"
+
+    def _do_notes(self, arg: str) -> str:
+        """The working memory, as the page shows it under "Notes"."""
+        board = self.kernel.working_memory.without_forgotten(self.kernel.working_memory.snapshot())
+        notes, about = list(board["pinned_items"]), ""
+        if arg:
+            with contextlib.suppress(Exception):
+                arg = self.kernel.guardrails.canonicalize_path(arg)[1]
+            behind, about = board.get("behind") or {}, f" about {shown_name(arg)}"
+            notes = [it for it in notes if arg in (behind.get(it.get("id")) or ()) or arg.rsplit("/", 1)[-1] in str(it.get("text"))]
+        if not notes:
+            return f"This conversation has no notes{about}."
+        return "\n".join([f"Notes of this conversation{about}:", *(f"- {plain_text(it.get('text'))}" for it in notes)])
 
     # --- what answers have changed ---
 
@@ -293,7 +454,7 @@ class StudioWindow(StudioAgent):
         turn = self.kernel.agent_runs.told._turn(run) if run else None
         if turn is None:
             return ""
-        here = any(t is turn for t in (self.kernel.threads.get(self.tid) or {}).get("turns") or ())
+        here = any((t.get("receipt") or {}).get("run") == run for t in self._turns())  # a branch has it too
         return f"\u201c{_begin(turn.get('user'))}\u201d{'' if here else ', in another conversation'}"
 
     def _do_diff(self, arg: str) -> str:
@@ -353,6 +514,8 @@ class StudioWindow(StudioAgent):
         res = self.kernel.undo_event(None if step is newest else step["id"]) if step else {"ok": False}  # a file that was loaded, or a step without an answer
         if not res.get("ok"):
             raise ValueError(("There is nothing to take back" if step is None else str(res.get("error") or "Nothing was taken back").rstrip(".")) + f".{said}")
+        if step["kind"] == "thread_rewind":
+            return f"Brought back: what /rewind had taken out of the conversation.{said}"
         stays = [str(s) for s in res.get("stays") or ()]
         what = re.sub(r"^Mounted (.*) \(T\d\)", r"\1 is not loaded any more", str(res["label"]))
         return f"Taken back: {what}{'. Not taken back: ' + '; '.join(stays) if stays else ''}.{said}"

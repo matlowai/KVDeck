@@ -234,6 +234,7 @@ class StudioAgent:
 
         k.emit = and_ask  # type: ignore[method-assign]
         if not person:
+            k.store_when_quiet = lambda: None  # type: ignore[method-assign]  # one question, and then this ends: no next one would find the files stored
             k.request_tool_approval_blocking = lambda *_, **__: False  # type: ignore[method-assign]
             k.was_answered = lambda *_: False  # type: ignore[method-assign]
         if person:
@@ -470,6 +471,9 @@ class StudioAgent:
         whole_text = ""
         if asked["tool_name"] == agent_runs.COMMAND:
             text = f"May this command run?\n  {plain_text(args.get('command'))}" + (f"\n{asked['why']}" if asked.get("why") else "")
+        elif asked["tool_name"] == agent_runs.OUTPUT:
+            text = (f"What this command printed holds text of {agent_runs.all_names(args['holds text of'])}, hidden from models. May the model read it?\n"
+                    f"  {plain_text(args.get('command'))}\n{asked.get('why') or ''}").rstrip()
         elif "text" in args and "path" in args:
             old, new = (str(self._last_call.get(name) or "") for name in ("old_text", "new_text"))
             edit = args["text"] == f"Instead of:\n{old}\n\nThis:\n{new}"  # as `CodingToolbox.edit_file` writes it: each part is shortened for itself

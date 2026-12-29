@@ -284,3 +284,14 @@ def test_the_coding_agent_still_has_the_found_files_at_its_first_request(project
     gone = set(got["files"]) - {f for b in project.active_bricks for f in (b.get("file"), *(b.get("members") or ()))}  # small ones are in bundles
     assert "marmalade_press0.py" in got["files"] and len(got["files"]) > 12
     assert not gone if room else gone  # with the fixed limits some have left: the test sees the difference
+
+
+def test_a_very_large_folder_is_not_counted_to_its_end(project, monkeypatch):
+    for i in range(60):
+        (project.workspace_root / f"m{i}.py").write_text("x = 1\n")
+    monkeypatch.setattr(ff, "MANY", 20)
+    looked, real = [], project.is_path_visible_in_view
+    monkeypatch.setattr(project, "is_path_visible_in_view", lambda rel, *more, **named: looked.append(rel) or real(rel, *more, **named))
+    [line], _ = project.about_the_project(project.model_view(), "t", ())
+    assert "with more than 20 files. None of them is in front of you yet" in line and len(looked) < 60
+    assert "All of them" not in ff.the_project("p", 21, 30, "s", "r") and "with 20 files. All of them" in ff.the_project("p", 20, 20, "s", "r")

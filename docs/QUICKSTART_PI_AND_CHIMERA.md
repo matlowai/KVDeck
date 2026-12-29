@@ -61,7 +61,9 @@ Each question goes out with the questions and answers before it. If they no long
 - What a command prints stands on the screen while it runs. Before an answer you read which file the model reads first.
 - Commands of your own in `.kvdeck/prompts/NAME.md` are `/NAME`, and `/skill:NAME` takes a skill from `.kvdeck/skills` or `.agents/skills`.
 - A conversation from before goes on with the agent that held it: `-c`, if it was the last one, or `KVDECK_CHAT_AGENT=old kvdeck chat` and `/talks`.
-- Not there yet: `/fork`, `/tree`, `/notes`, `/check`, `/wrap`, `/soul`, `/core`, `/mcp` and `/bus join`. With a cloud service, tools of your own or one of the options above the older window opens by itself.
+- `/tree` shows the questions of the conversation with their numbers. `/fork 2` goes on in a copy of its first two, and the conversation before stays as it was. `/rewind` takes the last question and its answer out, `/rewind 2` all behind the second; what an answer has changed in the project stays, and `/undo` brings the questions back. `/notes` shows what the agent has noted.
+- `/yoink FILE` puts a loaded file away and `/back FILE` loads it again. `/files join`, or `/bus join` as in the older window, shows how loaded files are joined, `/status` which model answers, `/check` runs the checks of the project, `/canary` looks at the model server.
+- Not there: souls and memory cores (`/soul`, `/core`, `/wrap`) and tools of MCP servers (`/mcp`). `/compact` and `/reload` are not needed; each says why. With a cloud service, tools of your own or one of the options above the older window opens by itself.
 
 **Where conversations are kept.** In `~/.local/state/kvlink/chat` (or `KVLINK_STATE_DIR`), which only you can open, and not in the project: there a model would find them with a plain `grep`. A project that you rename keeps them, a copy of it does not have them. (By the empty folder `.kvdeck` in the project KVDeck knows it again; Git does not see empty folders.)
 

@@ -315,10 +315,11 @@ class Work:
     def _note_on(self, action: str, a: Mapping[str, Any], fixed: Mapping[str, Any], note: str) -> str:
         """What the person should know before a yes, in KVDeck's own words."""
         if action == "run_command":
-            why = self.k.agent_runs.asks_anyway(str(a.get("command") or ""))
-            note = " ".join(filter(None, [note, why if why not in note else ""]))
-            if more := [h for h in fixed["hidden"] if shown_name(h) not in note]:
-                note = f"{note} What it prints can hold text of {agent_runs._some(more)}, hidden from models.".strip()
+            for named in ((), fixed["hidden"]):  # behind a hidden file too: `cat a.py; git push` also sends
+                why = self.k.agent_runs.asks_anyway(str(a.get("command") or ""), named)
+                note = " ".join(filter(None, [note, why if why not in note else ""]))
+            if more := [h for h in fixed["hidden"] if agent_runs._names_hidden([h]) not in note]:  # `a.py` stands in `data.py` too
+                note = f"{note} What it prints can hold text of {agent_runs.all_names(more)}, hidden from models.".strip()
         if action == "ask_account":
             files, asked = fixed["files"], len(fixed["asked"])
             note = " ".join(filter(None, [note, f"With it {'goes' if len(files) == 1 else 'go'}: {', '.join(plain(shown_name(f)) for f in files)}." if files else "No file goes along.",

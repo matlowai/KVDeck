@@ -146,14 +146,18 @@ class CommandFiles:
         for sign, raw, name in self.words(part, folders):
             if not name or name.startswith("-") and "/" not in name:
                 continue
-            found = [_below(f, os.path.expanduser(name)) for f in folders]
+            if m := _WHERE_IT_IS.match(name):  # `~-` is the folder before. That is mostly the project itself
+                name, folders_now = name[m.end():].lstrip("/") or ".", [".", *folders] if m[1] else folders
+            else:
+                folders_now = folders
+            found = [_below(f, os.path.expanduser(name)) for f in folders_now]
             if re.search(r"[*?\[{]", name):
                 with contextlib.suppress(OSError, ValueError, re.error):
                     names = _braces(name)
-                    if any(self._walks_outside(f, n) for f in folders for n in names):
+                    if any(self._walks_outside(f, n) for f in folders_now for n in names):
                         yield sign, raw, None
                         continue
-                    found = list(itertools.islice((_below(f, m) for f in folders for n in names for m in glob.iglob(n, root_dir=self.root / f, recursive=True)), MOST_LOOKED_AT + 1))
+                    found = list(itertools.islice((_below(f, m) for f in folders_now for n in names for m in glob.iglob(n, root_dir=self.root / f, recursive=True)), MOST_LOOKED_AT + 1))
                     if len(found) > MOST_LOOKED_AT or len(names) >= MOST_BRACES:
                         yield sign, raw, None
                         continue
@@ -161,6 +165,8 @@ class CommandFiles:
             for one in found:
                 with contextlib.suppress(PermissionError, OSError, ValueError, RuntimeError):  # not in this project
                     there.append(self.rules.canonicalize_path(one)[2])
+                    if ".." in one and (real := self.rules.name_in_project(os.path.realpath(os.path.join(self.root, one)))) not in (None, there[-1]):
+                        there.append(real)  # behind a link `..` is another folder than it looks: `link/../a.md`
             yield sign, raw, there
 
     def _walks_outside(self, folder: str, name: str) -> bool:
@@ -555,6 +561,8 @@ _GOES = re.compile(r"""[\s({]*(?:(?:builtin|command)\s+)?(?:cd|pushd)\s+(?:-[LPe
 _IN_QUOTES = re.compile(r"""'[^']*'|"(?:[^"\\]|\\.)*\"""")
 _WITH_QUOTES = re.compile(r"""(>?)\s*((?:[^\s'"<>();&|`]*(?:'[^']*'|"(?:[^"\\]|\\.)*"))+[^\s'"<>();&|`]*)""")
 _QUOTED = re.compile(r"""\\.|(?:(?<=\s)|^)#[^\n]*|'[^']*'|"(?:[^"\\]|\\.)*\"""")
+# The folder in which it runs, in other words.
+_WHERE_IT_IS = re.compile(r"(?:~\+|\$PWD|\$\{PWD\}|/proc/(?:self|thread-self|\$\$)/cwd|(~-|\$OLDPWD|\$\{OLDPWD\}))(?=/|$)")
 _LONE_STAR = re.compile(r"(?<![^\W\d])(?<![./*-])\*+(?![./*-])(?![^\W\d])")
 # Here a star in quotes is a list of files all the same: what is in the quotes is run, or it is a pattern of names. Or it is not sure where the quotes end.
 _STAR_COUNTS = re.compile(r"\$\(|\$'|`|<<|(?:^|[^\w.-])(?:(?:ba|z|da|fi|k)?sh|eval|watch|su|find|git\s+rm)\s|\b(?:system|popen|subprocess|child_process|i?glob)\b")

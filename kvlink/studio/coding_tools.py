@@ -330,6 +330,7 @@ class CodingToolbox:
         # For an agent from outside, and a helper of one (`pilots.Pilots`):
         self.one_write = threading.RLock()
         self.must_stand: dict[str, str] = {}  # file -> the mark of what stood there when its yes was asked for
+        self.given: dict[str, set[str]] = {}  # terminal -> the hidden files that the question about its last line named. The person said yes to it
         self.may_show: Optional[Collection[str]] = None  # the hidden files that the yes for this command named. None: it is not looked at
         self.held_back: dict[str, list[str]] = {}  # command -> the hidden files whose text was in its output, which was left out
         self.keys: Optional[KeyTexts] = None  # their texts stay out of what a command printed
@@ -1519,6 +1520,8 @@ class CodingToolbox:
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         keys = {*keys, *stored_keys()}
         stdout_txt, stderr_txt = without_keys(stdout_txt, keys), without_keys(stderr_txt, keys)
+        if yes := self.kernel.agent_runs.read_by_yes(self.run):  # asked for only now: the rules can have changed while it ran
+            allowed = {*(allowed or ()), *yes}
         checked = covered or allowed is not None or self.may_show is not None
         hides_keys = self.keys is not None and self.keys.on()
         every = {*before_snap.hidden, *after_snap.hidden}.difference(allowed or ())

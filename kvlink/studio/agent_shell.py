@@ -347,7 +347,7 @@ def _use(box: CodingToolbox, line: str, key: str, name: str, wait: float, close:
             if was is not None:
                 late = box._meanwhile(was, now, box._loaded_texts())
                 rescan = {"meanwhile": late["changed"], "notices": late["notices"]}
-    hidden = set(before.snap.hidden if before is not None else now.hidden)
+    hidden = {*(before.snap.hidden if before is not None else now.hidden)} - k.agent_runs.read_by_yes(box.run) - box.given.get(t.id, set())
     t.seen_to[me] = t.start + len(t.out)
     text = _read(box, t, me, hidden)
     nothing = "(nothing new)" if t.ended is None else "(Nothing new, and nothing more will come: this terminal has ended. Type a line without `terminal` to get another one.)"
@@ -381,10 +381,15 @@ def _type_line(box: CodingToolbox, t: Terminal, line: str, wait: float, as_judge
         stood = sees, _ = _stands(k, t, line)
         if as_judged is not None and sees != as_judged:
             raise No("The folder of the terminal has changed since the question. Try it again.")
+        box.given.pop(t.id, None)
         if as_judged is None and not box.auto_approve_commands and k.guardrails.get_webmcp_tier(COMMAND) == "confirm":
             asks = {"command": sees, "terminal": t.name}
-            if (not t.by and _AN_AGENT.search(line) or not box.interactive_approvals or not k.agent_runs.covers(box.run, sees)) and not _ask(box, COMMAND, asks):
-                raise No("The person did not allow this line." if k.was_answered(COMMAND, asks) else "Nobody answered the question whether this may be typed. It was not typed.")
+            if not t.by and _AN_AGENT.search(line) or not box.interactive_approvals or not k.agent_runs.covers(box.run, sees, own_shell=True):
+                named = k.agent_runs.hidden_by_name(sees)
+                if not _ask(box, COMMAND, asks):
+                    raise No("The person did not allow this line." if k.was_answered(COMMAND, asks) else "Nobody answered the question whether this may be typed. It was not typed.")
+                if box.may_show is None and not (box.run is not None and box.run.on_right_of):  # else somebody else than the person can have said yes
+                    box.given[t.id] = named
         _free(t)
         if _stands_still(k, t, line, stood):
             return stood  # else the shell stands somewhere else after the yes, and it is judged anew

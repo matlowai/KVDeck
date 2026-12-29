@@ -3,6 +3,9 @@
 The steps of a run are ordinary steps of the undo list (`StudioKernel._push_undo`) with the name of the run in them. Everything
 about what a run changed is read from there, so it is there wherever the undo list is.
 
+A yes to a question that is only about reading hidden files lets the model read the files that it names until the run ends (`read_by_yes`). Commands
+that only look and are written plainly (`reads_plainly`) need no question for these then; all others ask as before, also each line in a terminal of the agent, since a program can send a file away or write its text into another.
+
 "Yes for this run" is a yes to commands, given by a click. It ends with the run, with Stop, or with a click. What it does not
 With the setting "Commands of the coding agent" on auto, as it comes, each run of KVDeck's own agent begins with it. What it does not
 cover is asked about as before (`asks_anyway`), and output that holds the text of a hidden file waits for the person (`shows_hidden`).
@@ -26,6 +29,7 @@ from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Seque
 from kvlink import git_safe
 from kvlink.folder_walk import walk_place
 from kvlink.host_memory import total_ram_gib
+from kvlink.project_python import surroundings
 from kvlink.shown_name import shown_name
 from kvlink.studio import one_line_programs, second_try, stopping, undo_marks
 from kvlink.studio.file_tags import settled
@@ -33,7 +37,7 @@ from kvlink.studio.git_source import index_stamp
 from kvlink.studio.hidden_output import ONLY_NAMES, CommandFiles, HiddenOutput, files_shown, in_last_commit
 from kvlink.studio.key_texts import hides_keys
 from kvlink.studio.mcp_connector import agents_folder, notices_folder
-from kvlink.studio.ordinary_harm import harm, only_looks, without_texts
+from kvlink.studio.ordinary_harm import SHOWS, harm, only_looks, reads_plainly, without_texts
 from kvlink.studio.runs_later import WHY
 from kvlink.studio.told_of_undo import ToldOfUndo
 from kvlink.studio.undo_shelf import NotKept, NotRestored
@@ -53,6 +57,8 @@ class Run:
         self.yes = False
         self.auto = False  # it came with the setting, not with a click
         self.on_right_of = ""  # an outside agent whose right this yes is (`pilot_rights`). It has a line of its own on the page
+        self.may_read: frozenset[str] = frozenset()  # hidden files that the person lets the model read in this run
+        self.rules = ""  # those of the moment in which the person said so. With others it holds no more
         self.covered = 0  # commands that ran without a question
         self.gate: Any = None  # of a helper: asks the agent that started it (`pilots.Pilots`), before it writes and before it runs a command
         self.seen = False  # the line about it was closed
@@ -130,6 +136,22 @@ def _some(names: Collection[str], most: int = 2) -> str:
     return ", ".join(named) + (f" and {len(names) - most} more" if len(names) > most else "")
 
 
+def _names_hidden(names: Sequence[str]) -> str:
+    """With all of them: a yes gives them all."""
+    if len(names) > 5:
+        return f"It names {len(names)} files that are hidden from models: {all_names(names)}."
+    return f"It names {all_names(names)}, which {'are' if len(names) > 1 else 'is'} hidden from models."
+
+
+def all_names(names: Sequence[str]) -> str:
+    *first, last = map(shown_name, names)
+    return f"{', '.join(first)} and {last}" if first else last
+
+
+def until_it_ends(names: Collection[str]) -> str:
+    return f"A yes lets the model read {'them' if len(names) > 1 else 'it'} until this answer ends."
+
+
 class AgentRuns:
     def __init__(self, kernel: Any) -> None:
         self.kernel = kernel
@@ -167,7 +189,7 @@ class AgentRuns:
 
     def end(self, run: Run) -> None:
         with self.kernel._lock:
-            run.yes = False
+            run.yes, run.may_read = False, frozenset()
             if self.what_changed(run.id):
                 self._ended[run.id] = run
                 if (steps := self._steps(run.id)) and (head := self._head()):
@@ -199,6 +221,38 @@ class AgentRuns:
             run.yes, run.auto = True, False
         return run is not None
 
+    def let_read(self, run_id: str, names: Collection[str], rules: str) -> None:
+        """The person has said yes to a question that named these hidden files. `rules`: `Guardrails.rules_now` from before that. It is not
+        asked for here: the kernel's lock is held, and who changes a rule holds that of the rules."""
+        if (run := self._now.get(run_id)) is not None:
+            run.may_read, run.rules = frozenset(names).union(run.may_read if run.rules == rules else ()), rules
+
+    def read_by_yes(self, run: Optional[Run]) -> frozenset[str]:
+        """The hidden files that the person lets the model read until this run ends. None as soon as a rule has changed."""
+        if run is None or not run.may_read or self.is_over(run) or run.rules != self.kernel.guardrails.rules_now():
+            return frozenset()
+        return run.may_read
+
+    def question(self, command: str, stays: bool = True) -> tuple[list[str], bool, str]:
+        """For a question about this command: the hidden files whose text a yes gives, whether the command only reads them, so that the yes holds
+        until the run ends, and why it is asked, with all of these names. `stays`: whether a yes in this run can hold for more than one command."""
+        names = sorted(self.hidden_by_name(command))
+        why = self.asks_anyway(command, names)  # what else there is: that it sends work away, or a hidden file that is no file here any more
+        if not names:
+            return [], False, why
+        if stays and not why and self._only_reads(command):
+            return names, True, f"{_names_hidden(names)} {until_it_ends(names)}"
+        return names, False, f"{why} {_names_hidden(names)}".lstrip()
+
+    def _only_reads(self, command: str) -> bool:
+        """`reads_plainly`, and the programs are not some that lie in the project itself, as in `.venv/bin`: an agent can have written those."""
+        if not reads_plainly(command):
+            return False
+        root, inside = os.path.realpath(self.kernel.workspace_root), lambda p: f"{p}/".startswith(f"{root}/")
+        folders = {f for _, _, places in self._files.pieces(command) for f in places}  # an entry of PATH that is empty or relative counts from where it runs
+        places = {os.path.normpath(os.path.join(root, f, d)) for d in surroundings(self.kernel.workspace_root).get("PATH", "").split(os.pathsep) for f in folders}
+        return not any(os.path.lexists(os.path.join(d, p)) for d in places if inside(d) or inside(os.path.realpath(d)) for p in (*SHOWS, "bash", "sh"))
+
     def begin_with_yes(self, run: Run) -> None:
         run.yes = run.auto = True
 
@@ -210,7 +264,7 @@ class AgentRuns:
         with self.kernel._lock:
             asked = [run for run in self._now.values() if run_id in ("", run.id)]
             for run in asked:
-                run.yes = False
+                run.yes, run.may_read = False, frozenset()
         for who in {run.on_right_of for run in asked if run.on_right_of}:  # else the next command would have the same yes again
             with contextlib.suppress(KeyError, ValueError):  # it has left meanwhile
                 self.kernel.pilots.choose(who, "asks")
@@ -222,12 +276,13 @@ class AgentRuns:
         with self.kernel._lock:
             return [{"run_id": r.id, "thread_id": r.thread_id, "commands": r.covered} for r in self._now.values() if r.yes and not r.auto and not r.on_right_of]
 
-    def covers(self, run: Optional[Run], command: str) -> bool:
-        """Whether this command runs without a question: the person said yes for the run, or has the setting on auto, or it only looks."""
+    def covers(self, run: Optional[Run], command: str, own_shell: bool = False) -> bool:
+        """Whether this command runs without a question: the person said yes for the run, or has the setting on auto, or it only looks.
+        `own_shell`: it is typed into a terminal of the agent, where `cat` can be something else by now. A yes to read holds for one line there."""
         if run is None or stopping.stopped() or run.id not in self._now:
             return False
         looks = run.gate is None and not run.on_right_of and only_looks(command)
-        if not (looks or self.is_open(run)) or self.asks_anyway(command):
+        if not (looks or self.is_open(run)) or self.asks_anyway(command, self.read_by_yes(run) if not own_shell and self._only_reads(command) else ()):
             return False
         with self.kernel._lock:
             if not (looks or self.is_open(run)) or run.id not in self._now:
@@ -238,9 +293,10 @@ class AgentRuns:
         self.kernel.emit("state_sync", {"reason": "agent_run_command", "run_id": run.id})
         return True
 
-    def asks_anyway(self, command: str) -> str:
+    def asks_anyway(self, command: str, may_read: Collection[str] = ()) -> str:
         """Why a yes for the run does not cover this command: it names or takes away a hidden file, it writes where a rule keeps agents
-        from it, it sends work to others, it reaches for KVDeck itself, where the rights of agents are kept, or it does harm that Undo does not reach."""
+        from it, it sends work to others, it reaches for KVDeck itself, where the rights of agents are kept, or it does harm that Undo does not reach.
+        `may_read`: hidden files that are no reason."""
         g, root = self.kernel.guardrails, self.kernel.workspace_root
         command = without_texts(command)
         plain = re.sub(r"\d*>&[\d-]", " ", re.sub(r"\\\n", "", command))
@@ -279,11 +335,11 @@ class AgentRuns:
                 if found is None:  # the rest would run without anybody having looked
                     return f"{shown_name(raw)} names too many files to look at each of them first."
                 for rel in found:
-                    if rel == ".":
+                    if rel == "." or rel in may_read:
                         continue
                     mode, why = g.evaluate_path_mode(rel)[:2]
                     if mode == "deny" or g.is_locked_path(rel) or (root / rel).is_file() and not self.kernel.model_may_see(rel):
-                        return f"It names {shown_name(rel)}, which is hidden from models."
+                        return _names_hidden([rel])
                     if takes_away and (root / rel).is_dir() and (inside := self._files.first_hidden_in(rel)):
                         return f"It takes away {shown_name(inside)}, which is hidden from models."
                     if not sign and why.startswith("Default mode") and re.fullmatch(r"['\"]?[\w-]+['\"]?", raw) and not os.path.lexists(root / rel):

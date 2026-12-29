@@ -134,10 +134,10 @@ def validate_compaction(value: int, scope: str, n_ctx: int, output: int) -> int:
     return value
 
 
-def context_of_server(adapter: Any) -> Optional[int]:
-    """How many tokens a request to the connected server may have, answer included. None if it does not say."""
+def context_of_server(adapter: Any, said: Optional[Mapping[str, Any]] = None) -> Optional[int]:
+    """How many tokens a request to the connected server may have, answer included. None if it does not say. `said`: its `health`, if somebody has just asked."""
     try:
-        said = adapter.health()
+        said = adapter.health() if said is None else said
         return int(said.get("max_model_len") or said.get("n_ctx") or 0) or None
     except Exception:
         return None
@@ -2092,19 +2092,25 @@ class KVOSPolicy:
 
             asked_block = self._asker.along.section(asked_file.files_of((b for b in mounted_bricks if b["id"] in gpu_ids), _format_brick_body)).strip()
 
+        # In front of the task too. Behind it the goal of the last request was the last thing that the model read: after a stop and "call it X instead" it now and then
+        # went on with the old goal. It stood there from a time when each step wrote this message anew; now the steps stand behind it as messages.
+        earlier_block = "### PRIOR CONTEXT\n" + "\n".join(map(self.now, self.round_trace[:self._capsules])) if self._capsules else ""
+
         kept_at: list[int] = []
         if not self.session_tail:
             same = [tool_proto_block, mem_table_block, join_table_block]
             kept_at = [len("\n\n".join(s for s in same if s)) + 2]  # the next task begins there, over the same files
+            steps = self.round_trace[self._capsules:][-10:]
             sections = [
                 *same,
                 asked_block,
+                earlier_block,
                 f"### ACTIVE USER REQUEST\n{self.user_request}",
                 *map(self.now, self.mutation_notices.values()),
                 inline_bricks_block,
                 w0_block,
                 cmd_block,
-                "### RECENT STEPS\n" + "\n".join(map(self.now, self.round_trace[-max(10, self._capsules):])) if self.round_trace else "",
+                "### RECENT STEPS\n" + "\n".join(map(self.now, steps)) if steps else "",
             ]
             opening_text = "\n\n".join(s for s in sections if s)
             self._opening_user_text, self._opening_files, self._opening_joined = opening_text, set(files), set(gpu_ids)
@@ -2129,14 +2135,10 @@ class KVOSPolicy:
                     mem_table_block if self._freeze_h_bus_mid_turn else "",
                     join_table_block if self._freeze_h_bus_mid_turn else "",
                     asked_block,
+                    earlier_block,
                     f"### ACTIVE USER REQUEST\n{self.user_request}",
                     inline_bricks_block if self._freeze_h_bus_mid_turn else "",
                     w0_block if self._freeze_h_bus_mid_turn else "",
-                    "### PRIOR CONTEXT\n" + "\n".join(
-                        self.now(ln) for ln in self.round_trace[:max(4, self._capsules)]
-                        if ln.startswith(("[Prior turn]", "[Prior Turn Capsule"))
-                    )
-                    if any(ln.startswith(("[Prior turn]", "[Prior Turn Capsule")) for ln in self.round_trace[:max(4, self._capsules)]) else "",
                 ]
                 self._opening_user_text, self._opening_files = "\n\n".join(s for s in opening_sections if s), set(files)
                 self._opening_joined, self._asked_text = set(gpu_ids), asked_block
@@ -2659,7 +2661,11 @@ class CodingAgentRunner:
         self.max_rounds = None if max_rounds is None else max(1, int(max_rounds))
         self.timeout_s = None if timeout_s is None else validate_turn_timeout(timeout_s)  # None: no clock
         self.n_ctx = max(MIN_THINKING_MAX_TOKENS + 4096, int(n_ctx))
-        room_ctx = context_of_server(kernel.adapter) if ROOM_FROM_SERVER and self.mode == "kv_os" else None
+        said, room_ctx = None, None  # asked once: it is five calls to the server, and every question waits for them
+        if ROOM_FROM_SERVER and self.mode == "kv_os":
+            with contextlib.suppress(Exception):
+                said = kernel.adapter.health()
+            room_ctx = context_of_server(kernel.adapter, said or {})
         if room_ctx is not None:
             if n_ctx == KVOS_CONTEXT_WINDOW:  # nobody chose a window
                 self.n_ctx = room_ctx
@@ -2673,7 +2679,7 @@ class CodingAgentRunner:
         resolved_mid = model_id or getattr(kernel.adapter, "model_id", None) or getattr(kernel.adapter, "default_model", None)
         if not resolved_mid and hasattr(kernel.adapter, "health"):
             try:
-                h = kernel.adapter.health()
+                h = said or kernel.adapter.health()
                 if isinstance(h, dict) and h.get("model_id"):
                     resolved_mid = str(h["model_id"])
             except Exception:
@@ -3122,6 +3128,8 @@ class CodingAgentRunner:
                 for kind, old_name, old_key in ((mailbox.WHEN_DONE, "agent_followup", "message"), (mailbox.NEXT_STEP, "agent_amendment", "new_request")):
                     if some := [m.text for m in to_do if m.when == kind]:
                         yield (old_name, {"round": round_idx, "mode": self.mode, old_key: "\n\n".join(some), "notice": words})
+                if box.run is not None and any(m.when == mailbox.WHEN_DONE for m in to_do):  # the next task: a yes to read was for the answer before it
+                    box.run.may_read = frozenset()
                 in_request, to_do, there = [*in_request, *to_do], [], ""
 
             req = self.policy.compose()

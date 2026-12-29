@@ -15,6 +15,7 @@ from kvlink.studio.coding_tools import CodingToolbox
 from kvlink.studio.kernel import StudioKernel
 
 from test_brick_fronts import FrontAdapter
+from test_on_save import until
 
 
 class Server(FrontAdapter):
@@ -132,6 +133,7 @@ def test_a_server_that_does_not_say_gets_the_fixed_limits(k, silent) -> None:
 def test_only_as_many_leave_as_must_and_the_longest_unused_first(k) -> None:
     names = load(k, 12, 12_800)  # each 200 pages, 92 for its state, and 200 for the copy in line
     ask(k, ("read_file", {"path": "f00.py"}))
+    assert until(lambda: not k._to_store and not k.in_the_way())  # what is stored after an answer takes pages too
     server = k.adapter
     server.others = server.pages - sum(server.held.values()) - (4_096 + full_card.SPARE_PAGES + 12 * 201 - 900)  # about 900 pages too few
     assert ask(k) == ["f01.py", "f02.py"]

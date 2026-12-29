@@ -213,6 +213,7 @@ def test_without_a_list_after_the_move_nothing_is_taken_on_trust(k) -> None:
 
 
 def test_the_agent_reads_a_moved_out_file_and_gets_it_back(k) -> None:
+    k._refresh_when_idle = lambda: None  # what the question does by itself. In a quiet moment it is stored behind the others anew
     list(k.run_coding_agent_turn("hello", auto_approve_writes=True))  # from here on the bricks have the agent's opening
     h = k._active_helios_ids[k.ids["birch"]]
     k.server.log.clear()

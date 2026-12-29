@@ -184,7 +184,7 @@ def test_what_is_asked_for(text: str, asked: str, is_it: bool) -> None:
 
 @pytest.mark.parametrize("name", ["window", "window, flare"])
 def test_the_older_agent_of_the_window_goes_on_reading(program: Any, name: str) -> None:
-    """It describes the form of a call in its prompt, and Qwen4 copies it in letters also when it means the call: 0 of 16 repairs were done when nobody read them."""
+    """With stored files Qwen4 writes most calls that it means there in letters: 0 of 16 repairs were done when nobody read them."""
     this = program(name)
     for form in ("Qwen", "JSON"):
         asked, ran, _, _ = this.asks(signed(pieces(quote(this, form, "I do it.\n\n", ""))), say("Done."))

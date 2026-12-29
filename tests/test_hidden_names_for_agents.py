@@ -128,6 +128,17 @@ def test_the_yes_that_came_after_the_file_was_hidden(world, quick) -> None:  # n
     assert "b.md" in srv.pilots.for_the_page()["not_done"][0]["text"], "the person hears which"
 
 
+def test_the_question_names_every_hidden_file_that_a_yes_gives(world, quick) -> None:  # noqa: F811
+    srv = world.studio()
+    names = [f"docs/c{i}.md" for i in range(4)]
+    for name in names:
+        (world.project / name).write_text("The pine is green.\n")
+    hide(srv.kernel, "docs/c*.md")
+    world.client().tool("run_command", command="cat docs/c*.md", wait=False)
+    note = waiting(srv)[0]["asks"]["note"]
+    assert all(name in note for name in names), note
+
+
 def test_the_note_of_a_helper_s_question(world) -> None:  # noqa: F811
     srv = world.studio()
     hide(srv.kernel, "docs/b.md")

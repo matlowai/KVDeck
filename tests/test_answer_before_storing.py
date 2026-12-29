@@ -267,3 +267,70 @@ def test_a_file_that_leaves_does_not_have_the_others_stored(k, monkeypatch) -> N
     t, out = in_a_thread(go, k, change(k))
     t.join(8)
     assert not t.is_alive() and out[-1][1]["offloads"] == 1 and len(limits(k)) <= 1 and not moved
+
+
+def test_the_storing_begins_as_soon_as_the_answer_is_kept(k, monkeypatch) -> None:
+    """The quiet second is for a row of changes by hand. A question that came within it found nothing stored and did it all itself."""
+    monkeypatch.setattr(bf, "REPAIR_SECONDS", 60.0)
+    kept = []
+    monkeypatch.setattr(k, "_store_what_changed", lambda real=k._store_what_changed: kept.append(len(next(iter(k.threads.values()))["turns"])) or real())
+    before = len(next(iter(k.threads.values()))["turns"])
+    go(k, change(k))
+    assert until(lambda: done(k)) and limits(k) == ["42"] * 3 and kept[0] == before + 1
+
+
+def test_a_later_question_asks_the_server_once_how_it_is(k, monkeypatch) -> None:
+    asked = []
+    monkeypatch.setattr(k.adapter, "health", lambda real=k.adapter.health: asked.append(k.agent_runs.works) or real())
+    events = k.run_coding_agent_turn("And now?", context_mode="kv_os")
+    k.server.steps = []
+    n = len(k.server.joined)
+    for _ in events:
+        if len(k.server.joined) > n:  # the question has left
+            break
+    assert len(asked) == 1
+    list(events)
+
+
+def test_a_single_question_stores_nothing_for_a_next_one(tmp_path, monkeypatch) -> None:
+    from kvlink.os_core.studio_agent import StudioAgent
+
+    k = make(tmp_path, monkeypatch, on=False)
+    k.close()
+    agent = StudioAgent(k.workspace_root, k.adapter, keep=False)
+    try:
+        agent.kernel.store_when_quiet()
+        assert agent.kernel._to_store is None and agent.kernel._front_timer is None
+        window = StudioAgent(k.workspace_root, k.adapter, keep=False, person=True)
+        try:
+            window.kernel.store_when_quiet()
+            assert window.kernel._to_store is not None
+        finally:
+            window.close()
+    finally:
+        agent.close()
+
+
+def test_storing_and_undo_do_not_wait_for_each_other(k) -> None:
+    """Undo holds the kernel's lock and has the list of names stored, which the storing after an answer was just about to do. That one held the
+    lock of the text and wanted the kernel's to make room. Both waited for ever."""
+    inside = threading.Event()
+
+    def makes_room(_: str) -> None:
+        inside.set()
+        time.sleep(0.2)
+        with k._lock:
+            pass
+
+    def store() -> list[Any]:
+        return [k.adapter.extract_brick("names", "a list of names", "You are.", before=makes_room)]
+
+    def undo() -> list[Any]:
+        with k._lock:
+            assert inside.wait(5)
+            return [k.adapter.extract_brick("names", "a list of names", "You are.", before=lambda _: None)]
+
+    both = [in_a_thread(store), in_a_thread(undo)]
+    for t, _ in both:
+        t.join(5)
+    assert [len(out) for _, out in both] == [1, 1] and len({out[0]["helios_brick_id"] for _, out in both}) == 1

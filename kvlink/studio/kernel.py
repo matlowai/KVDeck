@@ -2769,7 +2769,8 @@ class StudioKernel:
         deferred_done_payload: Optional[dict[str, Any]] = None
         broken: Optional[Exception] = None
         try:
-            found = self._search_for(message, str(tid), self.model_view(tid), self.adapter.health()) if eff_mode == "kv_os" else None
+            # Only a first question is searched for, and `health` is five calls to the server
+            found = self._search_for(message, str(tid), self.model_view(tid), self.adapter.health()) if eff_mode == "kv_os" and not thr.get("turns") else None
             noted.sent(self.active_bricks if eff_mode == "kv_os" else ())
             if found:
                 yield ("files_found", {**found, "thread_id": tid, **({"session_id": session_id} if session_id is not None else {})})
@@ -2946,6 +2947,8 @@ class StudioKernel:
             self.emit("state_sync", {"reason": "coding_agent_turn_done", "thread_id": tid, "context_mode": eff_mode}, session_id=session_id)
             if broken is not None:
                 raise broken
+            if self._to_store:  # the run was the row of changes, and it is over: nothing to wait for, and the next question finds the files stored
+                self._arm_front_refresh(0.0)
             if deferred_done_payload is not None:
                 deferred_done_payload["turn_id"] = turn_id
                 deferred_done_payload.update({k: v for k, v in turn_rec["receipt"].items() if k == "stopped"})
@@ -9238,9 +9241,10 @@ class StudioKernel:
         """(lines for the model, the files they name): that there is a project, how much of it the model sees, and what the search for the first question found."""
         key = repr((view, self.guardrails.get_policy()))
         seen, files = self._size_of_project.get(tid) or ("", 0)
-        if seen != key:  # counted once for a conversation: with thousands of files it takes a second
+        if seen != key:  # once for a conversation
             with self.guardrails.one_look():
-                files = sum(self.is_path_visible_in_view(rel, view) for rel in self._files_on_disk())
+                visible = (rel for rel in self._files_on_disk() if self.is_path_visible_in_view(rel, view))
+                files = sum(1 for _ in itertools.islice(visible, by_search.MANY + 1))
             self._size_of_project[tid] = (key, files)
         lines = [by_search.the_project(self.workspace_root.name, files, len(shown), search, read)] if files else []
         first = dict(self._found_for.get(tid) or {})
@@ -13888,6 +13892,7 @@ class StudioKernel:
     def _resolve_approval(
         self, approval_id: str, approved: bool, call_id: Optional[str], args_sha256: Optional[str], for_run: bool = False, by: str = "",
     ) -> dict[str, Any]:
+        rules = self.guardrails.rules_now()  # not under our lock, see `AgentRuns.let_read`
         with self._lock:
             req = self.pending_approvals.get(approval_id)
             if not req:
@@ -13907,6 +13912,8 @@ class StudioKernel:
             req["status"] = "approved" if approved else "rejected"
             if approved and for_run and req.get("run_id"):
                 self.agent_runs.say_yes(req["run_id"])
+            if approved and not by and req.get("reads"):  # an agent that answers for the person says yes to this one only
+                self.agent_runs.let_read(req["_reads_in"], req["reads"], rules)
             req["resolved_at"] = round(time.time(), 3)
             ev = req.get("_event")
             if ev:
@@ -14869,12 +14876,23 @@ class StudioKernel:
             "created_at": round(time.time(), 3),
             "_event": ev,
         }
-        if (run := self.agent_runs.current()) is not None and tool_name == agent_runs.COMMAND:
+        reads: list[str] = []
+        stays = (run := self.agent_runs.current()) is not None and not run.on_right_of  # an agent from outside has a run for each command
+        if run is not None and tool_name == agent_runs.COMMAND:
+            names, only_reads, why = self.agent_runs.question(str(args_dict.get("command") or ""), stays and not args_dict.get("terminal"))
+            reads = names if only_reads else []
             if self.agent_runs.is_open(run):
-                record["why"] = self.agent_runs.asks_anyway(str(args_dict.get("command") or ""))
+                record["why"] = why
                 record["auto"] = run.auto  # nobody has said yes for this run; the setting did
             else:
                 record["run_id"] = run.id  # this question can be answered with "Yes for this run"
+                if names:
+                    record["why"] = why
+        elif stays and tool_name == agent_runs.OUTPUT:
+            reads = list(args_dict["holds text of"])
+            record["why"] = agent_runs.until_it_ends(reads)
+        if run is not None and reads:
+            record.update(reads=reads, _reads_in=run.id)
         with self._lock:
             self.pending_approvals[approval_id] = record
         self.emit("approval_required", {
@@ -15282,8 +15300,10 @@ class StudioKernel:
         turn_index: Optional[int] = None,
         turn_count: Optional[int] = None,
         harness_overrides: Optional[Mapping[str, Any]] = None,
+        on_page: bool = True,
     ) -> dict[str, Any]:
-        """Fork a shared-VRAM branch retaining `turn_count` (alias `turn_index`) completed turns (restoring Turn K bricks & W0!) with per-thread Harness Replay overrides."""
+        """Fork a shared-VRAM branch retaining `turn_count` (alias `turn_index`) completed turns (restoring Turn K bricks & W0!) with per-thread Harness Replay overrides.
+        `on_page` False: the page finds the conversation that it had, as when the window of `kvdeck chat` begins one."""
         if turn_count is not None and turn_index is not None and int(turn_count) != int(turn_index):
             raise ValueError(f"Conflicting turn_count ({turn_count}) and turn_index ({turn_index})")
         req_turn_count = turn_count if turn_count is not None else turn_index
@@ -15389,7 +15409,8 @@ class StudioKernel:
         self.time_machine.save_thread(child)
         if choice := parent_snap.get("answer_with"):
             self.answer_with(new_id, choice)
-        self.time_machine.set_meta("active_thread_id", new_id)
+        if on_page:
+            self.time_machine.set_meta("active_thread_id", new_id)
         ids = self.time_machine.copy_frames_for_fork(new_id, [str(t["id"]) for t in parent_turns[:eff_idx]])
         with self._lock:
             for t in child["turns"]:  # under the names that they have in the store

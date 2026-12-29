@@ -3173,14 +3173,21 @@ class HeliosAdapter:
                 return {**cached, "cached": True, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
             key_lock = self._inflight_extract_locks.setdefault(cache_key, threading.Lock())
 
-        with key_lock:
+        def there() -> Optional[dict[str, Any]]:
             with self._cache_lock:
                 cached = self._extracted_cache.get(cache_key)
             if cached and (helios_bid not in self._away or self._bring_back(helios_bid)):
                 return {**cached, "cached": True, "wall_ms": round((time.perf_counter() - t0) * 1000.0, 3)}
+            return None
 
-            if before:
-                before(brick_id)
+        if before:
+            with key_lock:
+                if have := there():
+                    return have
+            before(brick_id)  # not under `key_lock`: it wants the kernel's lock, and who holds that (Undo) can be waiting here for the same brick
+        with key_lock:
+            if have := there():
+                return have
             with self._cache_lock:
                 old = self._found.pop(helios_bid, None)
                 if old:

@@ -55,12 +55,14 @@ def as_a_shell(s: str) -> tuple[list[tuple[int, int, str]], list[_Text], bool]:
     texts: list[_Text] = []
     waiting: list[tuple[re.Match[str], str]] = []
     inside: list[str] = []  # what is open: " for a text, ( for commands, + for a sum (`$((1 << 3))`: two of them), [ for `$[1 << 3]`
-    i, end = 0, len(s)
+    i, end, in_a_word = 0, len(s), -1  # the last: right behind a `\ `, a `\;` or a joined word, where # begins no comment
     while i < end:
         now, c = inside[-1] if inside else "", s[i]
         if c == "\\":
             if s[i + 1:i + 2] == "\n":
                 cuts.append((i, i + 2, ""))
+            if s[i + 1:i + 2] != "\n" or i == in_a_word or i and s[i - 1] not in " \t\n;&|()":  # the word goes on behind a joined line end
+                in_a_word = i + 2
             i += 2
         elif c == "$" and s.startswith(("$((", "$[", "$("), i) and now not in ("+", "["):
             opens = "++" if s.startswith("$((", i) else s[i + 1]
@@ -78,7 +80,7 @@ def as_a_shell(s: str) -> tuple[list[tuple[int, int, str]], list[_Text], bool]:
             i = m.end()
         elif c == "'":
             return cuts, texts, True
-        elif c == "#" and (i == 0 or s[i - 1] in " \t\n;&|()"):
+        elif c == "#" and i != in_a_word and (i == 0 or s[i - 1] in " \t\n;&|()"):
             to = s.find("\n", i)
             cuts.append((i, i := end if to < 0 else to, ""))
         elif s.startswith("<<<", i):
@@ -226,7 +228,7 @@ def _look(text: str, root: Path, folder: Optional[Path], known: dict[str, Option
 
 def _said(word: str, known: dict[str, Optional[str]]) -> str:
     """A word without its quotes, with the variables that are known."""
-    if word.startswith("'") and word.endswith("'") and len(word) > 1:
+    if re.fullmatch(r"'[^']*'", word):  # not `'-'o'x''
         return word[1:-1]
     if "$" in word:
         values = {"HOME": str(Path.home()), "TMPDIR": tempfile.gettempdir(), "PWD": ".", **{k: v for k, v in known.items() if v}}
@@ -337,25 +339,79 @@ def _ours(pid: str) -> bool:
 
 _LOOKS = frozenset("ls pwd which type whereis cat head tail wc file stat du df tree echo printf grep egrep fgrep rg cut diff cmp basename dirname realpath readlink "
                    "whoami uname id ps free nproc true false test [ cd find sort date sed git command".split())
-_NOT_ONLY = {"find": r"\s-(?:delete|exec|ok|fprint|fls)", "sort": r"\s(?:-[a-zA-Z]*o|--output|--compress-program)", "rg": r"\s--(?:pre|hostname-bin)\b", "date": r"\s(?:-s|--set|\d)",
-             "tree": r"\s-[a-zA-Z]*o", "file": r"\s(?:-[a-zA-Z]*C|--compile)"}
-_GIT_LOOKS = re.compile(r"git\s+(?:-C\s+\S+\s+|--no-pager\s+)*(?:(?:status|diff|log|show|rev-parse|ls-files|ls-tree|blame|describe|shortlog|grep|cat-file|merge-base|rev-list)\b"
-                        r"(?!.*\s(?:--output|--ext-diff|-O|--open-files-in-pager)\b)|stash\s+(?:list|show)\b|branch(?:\s+(?:-[avr]+|--list|--all|--show-current))*\s*$|"
+# Long options also shortened, as the programs take them: `sort --out=a.txt`. `printf -v` and `test -v` run what stands in `a[$(...)]`.
+_NOT_ONLY = {"find": r"\s-(?:delete|exec|ok|fprint|fls)", "sort": r"\s(?:-[a-zA-Z]*o|--o|--co)", "rg": r"\s--(?:pre|hostname-bin)\b", "date": r"\s(?:-s|--s|\d)",
+             "tree": r"\s(?:-[a-zA-Z]*[oR]|--o)", "file": r"\s(?:-[a-zA-Z]*C|--co)", "printf": r"\s-v", "test": r"\s-v", "[": r"\s-v"}
+_GIT_LOOKS = re.compile(r"git\s+(?!.*\s(?:--out|--ext|--op))(?:-C\s+\S+\s+|--no-pager\s+)*(?:(?:status|diff|log|show|rev-parse|ls-files|ls-tree|blame|describe|shortlog|cat-file|merge-base|rev-list)\b|"
+                        r"grep\b(?!.*\s-(?:(?![ABCefm])\w)*O)|stash\s+(?:list|show)\b|branch(?:\s+(?:-[avr]+|--list|--all|--show-current))*\s*$|"
                         r"remote(?:\s+-v)?\s*$|tag(?:\s+(?:-l|--list))?\s*$|config\s+(?:--get|--list|-l)\b)")
+
+
+_TO_THE_NET = re.compile(r"(?:/dev|~[+-])?/(?:tcp|udp)/[^/]*/[^/]*")  # bash itself connects: `cat < /dev/tcp/a.example/80`, also `cd /dev; cat < ~+/tcp/a.example/80`
+_IN_QUOTES = re.compile(r"""\\.|\$['"]|'[^']*'|"(?:[^"\\]|\\.)*\"""", re.S)
+# These say their version with `-v`. `pytest -v` runs the tests, and `cat a.sh | bash -v` runs a.sh.
+_SAYS_VERSION = re.compile(r"node|npm|npx|pnpm|yarn|tsc|ruby|perl|php|lua|gcc|g\+\+|cc|clang|make|git|docker|python[\d.]* -V|pip[\d.]* -V|java -V|pytest -V|ssh -V|tmux -V")
+# What writes, runs something, or becomes an option that nobody sees in the line: `sort ${HOME:+-o} a b`, `sort $no-o a b`, `sort {-o,a} b`, `sort $'-o' a b`. Or `ls ()(rm a)`. Not `$HOME`, `$?`, `{a,b}.py` and `--include=*.{a,b}`.
+_MAKES_WORDS = re.compile(r"""[`>'"]|<[(<]|\$(?!(?!(?:IFS|_)\b)[A-Za-z_]\w*|\{(?!(?:IFS|_)\})\w+\}|[?$\#!\d]|[\s/.|;&,:}]|$)|(?:^|\s)(?:\{(?:\S*[{,}])?-|-[^\s=]*(?:\{|\$\{?[A-Za-z_\d!])|(?:\{(?:\S*,)?)?(?:\$(?:\{\w+\}|\w+|[?$\#!]))+[-{])|\(|[^\S \t\n]""")
+
+
+# What a yes to read a hidden file covers until the answer ends: a list of what is allowed, not of what does harm. A word is plain, or in quotes as a whole.
+_IN_QUOTES_WHOLE = r"""'[^']*'|"(?:[^"\\$`]|\\[^"])*\""""
+_PLAIN_WORD = r"[\w./@%+=:,*?~^][\w./@%+=:,*?~^-]*"
+_PLAIN = re.compile(rf"(?P<space>[ \t]+)|(?P<next>\|\||&&|[|;])|(?P<aside>2>&1|2>[ ]?/dev/null|<)(?=[ \t;|]|$)|(?P<word>{_PLAIN_WORD}|-[\w./@%+=:,*?-]*|{_IN_QUOTES_WHOLE})(?=[ \t;|]|&&|$)")
+SHOWS = {  # program -> the options that it may have. None of these writes a file or starts a program. Not git: it starts what the settings of the project name
+    "cat": r"-[nbsAETv]+", "head": r"-[qv]|-[nc]?\d+|-[nc]", "tail": r"-[qv]|-[nc]?\d+|-[nc]", "wc": r"-[lwcmL]+", "ls": r"-[\w]+", "echo": r"-.*", "cd": "", "pwd": "", "true": "",
+    "cut": r"-[dfcb][\w,:.-]*", "sort": r"-[nrufVhb]+|-k[\d,.nr]+|-t[,:.]?", "diff": r"-[uUwbBqyNr\d]+", "cmp": r"-[bls]+", "stat": "", "file": "", "du": r"-[shabkm]+", "sed": "-n",
+    **dict.fromkeys(("grep", "egrep", "fgrep"), r"-[a-zA-Z]*\d*|--(?:include|exclude|exclude-dir|color|context)=.*|--"), "rg": r"-[a-yA-Z]*\d*|--",
+}
+
+
+def reads_plainly(command: str) -> bool:
+    """Whether this command does nothing but show something, in one of the few ways that we know. For a yes that holds on: a file goes out where a
+    shell reads a line in another way than we do, so what is not known here asks again."""
+    if "\n" in (line := command.strip(" \n")) or not only_looks(command):
+        return False
+    at, parts = 0, [[]]  # type: ignore[var-annotated]
+    while at < len(line):
+        if (m := _PLAIN.match(line, at)) is None:
+            return False
+        at = m.end()
+        if m["next"]:
+            parts.append([])
+        elif m["word"]:
+            parts[-1].append(m["word"])
+    if not parts[-1] and len(parts) > 1 and line.endswith(";"):
+        parts.pop()
+    for program, *words in (part or [""] for part in parts):
+        if program not in SHOWS or program != "echo" and any(w[1:2] == "-" for w in words if w[0] in "'\""):  # an option in quotes
+            return False
+        if not all(re.fullmatch(SHOWS[program], w) for w in words if w[0] == "-"):
+            return False
+        if any(re.search(r"/(?:dev|proc)\b|^['\"]?~[+-]", w) for w in words):  # `cat < /dev/tcp/a.example/80` connects, and `~+` is this folder
+            return False
+        if program in ("sort", "rg", "sed", "file", "diff") and any(w[0] in "*?" for w in words):  # that can stand for a file called `-oa.txt`
+            return False
+        if program == "sed" and (words[:1] != ["-n"] or len(words) < 2 or not re.fullmatch(r"(['\"]?)\d+(?:,\d+)?p\1", words[1])):
+            return False
+    return True
 
 
 def only_looks(command: str) -> bool:
     """Whether each part of this command is known to change nothing. In doubt it is not."""
-    text = re.sub(r"\d?>&\d|(?:&|\d*)>{1,2}\s*/dev/null\b", " ", command.strip())
-    bare = re.sub(r"\"(?:[^\"\\]|\\.)*\"", "", re.sub(r"'[^']*'", "", text))
-    if not text or re.search(r"\$\(|`|<\(|>|<<", re.sub(r"'[^']*'", "''", text)) or "'" in bare or '"' in bare:  # a quote that does not end: who knows what it does
+    cuts, _, more = as_a_shell(command)
+    text = re.sub(r"(?<!\\)(?:\d?>&\d|(?:&|\d*)>{1,2}\s*/dev/null)(?=[ \t\n;|&]|$)", " ", _cut(command, cuts).strip(" \t\n"))
+    # Without quotes, from left to right as a shell reads them: `"it's"; cat a > b; "it's"`. A sign that counts only outside of them becomes "." there.
+    bare = _IN_QUOTES.sub(lambda m: "`" if m[0][0] == "$" else re.sub(r"\\.|(?<!\$)\(|[^\w$`(\[{}:-]" if m[0][0] == '"' else r"[^\w-]", ".", m[0].strip("'\"\\")), text)
+    if more or not text or _MAKES_WORDS.search(bare):
         return False
     for part, _ in _PIECE.findall(text):
         words = _TOKEN.findall(part.strip())
         if not words:
             continue
-        first, said = _said(words[0], {}), " ".join(_said(w, {}) for w in words)
-        if len(words) == 2 and re.fullmatch(r"[\w.+-]+", first) and words[1] in ("--version", "-v", "-V"):
+        if any(a == "<" and _TO_THE_NET.fullmatch(_said(re.sub(r"\$(?:\w+|\{\w+\}|[?$#!])", "", b), {})) for a, b in zip(words, words[1:])):
+            return False
+        first, said = _said(words[0], {}), " ".join(re.sub(r"\s", "\0", _said(w, {})) or "\0" for w in words)  # each word stays one: `sed -n '1p ;w o' a`, `git -C '' rm log`
+        if len(words) == 2 and re.fullmatch(r"[\w.+-]+", first) and (words[1] == "--version" or words[1] in ("-v", "-V") and _SAYS_VERSION.fullmatch(f"{first} -V" if words[1] == "-V" else first)):
             continue
         if first not in _LOOKS or first in _NOT_ONLY and re.search(_NOT_ONLY[first], said) or first == "git" and not _GIT_LOOKS.match(said):
             return False
