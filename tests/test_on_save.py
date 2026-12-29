@@ -191,6 +191,7 @@ def test_a_question_waits_for_the_running_compile_and_uses_it(k: StudioKernel) -
 
 
 def test_many_saves_few_compiles(k: StudioKernel) -> None:
+    before = dict(k.on_save.counts)  # on a slow computer the thread has stored the last loaded file itself, before the first question
     for n in range(10):  # faster than the rest
         save(k, "birch", 100 + n)
     assert until(lambda: limits(k) == ["109"])
@@ -202,7 +203,7 @@ def test_many_saves_few_compiles(k: StudioKernel) -> None:
     assert len(limits(k)) <= 4
     held = [h for h in k.server.held if "birch" in h or h in k.on_save._ready.values()]
     ask(k)
-    c = k.on_save.counts
+    c = {what: n - before[what] for what, n in k.on_save.counts.items()}
     assert c["used"] == 1 and c["wasted"] == c["compiled"] - 1 == len(limits(k)) - 1
     assert set(k.server.held) >= set(k.server.joined[-1]) and len(held) <= 2
 
