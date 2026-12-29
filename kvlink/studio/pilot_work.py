@@ -15,7 +15,7 @@ import unicodedata
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional
 
 from kvlink.shown_name import shown_name
-from kvlink.studio import agent_runs, agent_shell, cloud_chat, line_ends, old_answers, pilot_actions, stopping, undo_marks
+from kvlink.studio import agent_runs, agent_shell, cloud_chat, line_ends, old_answers, pilot_actions, stopping, take_back, undo_marks
 from kvlink.studio.cloud_models import redact_secrets
 from kvlink.studio.coding_tools import CodingToolbox, _sha256_text
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, is_no_file
@@ -544,7 +544,7 @@ class Work:
 
     def _helper_may(self, helper: Helper, tool: str, arguments: Mapping[str, Any]) -> bool:
         """A helper wants to do something: ask upwards, and wait for the answer. Runs in the helper's thread; Stop ends the waiting."""
-        action = "run_command" if tool == agent_runs.COMMAND else "write" if tool in ("write_file", "edit_file") else tool
+        action = "run_command" if tool == agent_runs.COMMAND else "write" if tool in ("write_file", "edit_file", take_back.TOOL) else tool
         path = self._name(arguments.get("path")) if action == "write" else ""
         above = self._party(helper.agent)
         me = Party(helper.name, "helper", helper.id, frozenset(), above=above, task=helper.task, allowed=frozenset(helper.allowed))

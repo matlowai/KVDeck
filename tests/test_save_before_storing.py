@@ -119,6 +119,25 @@ def test_undo_right_after_a_save(k) -> None:
     assert "41" not in in_front(k) and len(k.server.joined[-1]) == 4 and until(lambda: done(k)) and "41" not in limits(k)
 
 
+@pytest.mark.parametrize("how", ["a save", "a run of the agent"])
+def test_undo_does_not_wait_for_the_model_server(k, how: str) -> None:
+    if how == "a save":
+        save(k, 41)
+    else:
+        k.server.steps = [("write_file", {"path": "birch.py", "content": text("birch", 41)})]
+        list(k.run_coding_agent_turn("Go.", auto_approve_writes=True, auto_approve_commands=True, context_mode="kv_os"))
+    assert until(lambda: done(k)) and "41" in limits(k)
+    k.server.gate.clear()  # nothing gets stored now
+    try:
+        undo, out = in_a_thread(lambda: [k.undo_event() if how == "a save" else k.agent_runs.undo(next(e["run"] for e in reversed(k.undo_stack) if e.get("run")))])
+        undo.join(5)
+        assert out and out[0]["ok"] and (k.workspace_root / "birch.py").read_text() == text("birch", 10)
+    finally:
+        k.server.gate.set()
+    ask(k)
+    assert "41" not in in_front(k) and "10" in in_front(k)
+
+
 def test_a_conflict_is_told_and_stores_nothing(k) -> None:
     known = k.read_file("birch.py")["content_hash"]
     (k.workspace_root / "birch.py").write_text(text("birch", 7))

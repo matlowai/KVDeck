@@ -395,11 +395,11 @@ def test_the_page_does_not_wait_while_the_server_reads(k) -> None:
     model(k, call("write_file", path="calm.py", content="def calm():\n    return 2\n"), "Done.")
     turn(k)
     run = k.agent_runs._newest()
-    assert (shown := free_while(k, lambda: k.agent_runs.undo(run))) and all(shown)
+    assert free_while(k, lambda: k.agent_runs.undo(run)) == []  # it asks nothing of the server at all
     assert (k.workspace_root / "calm.py").read_text() == "def calm():\n    return 1\n"
     model(k, call("write_file", path="calm.py", content="def calm():\n    return 3\n"), "Done.")
     turn(k)
-    assert (shown := free_while(k, lambda: k.agent_runs.undo_files(["calm.py"]))) and all(shown)  # "Undo all" and the button of one file
+    assert free_while(k, lambda: k.agent_runs.undo_files(["calm.py"])) == []  # "Undo all" and the button of one file
     brick = next(b["id"] for b in k.active_bricks if b.get("file") == "calm.py")
     k.evict_brick(brick)
     assert (shown := free_while(k, lambda: k.mount_entity(brick))) and all(shown)

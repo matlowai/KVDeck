@@ -4745,6 +4745,8 @@ def _tool_failed(name: str, text: str) -> bool:
     """Whether KVDeck's own text of a result says that the tool failed (see `KVOSPolicy.record_tool_outcome`)."""
     if name in ("edit_file", "write_file"):
         return not text.startswith(f"[{name.upper()} OK]")
+    if name == "undo_last_answer":  # see `take_back`
+        return text.startswith("Nothing was taken back.")
     if name == "run_command":
         ended = re.search(r"^exit=(-?\d+) elapsed=.*$", text, re.M)
         return ended is None or ended[1] != "0" or "[TIMEOUT" in ended[0]

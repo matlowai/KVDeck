@@ -36,7 +36,7 @@ from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 from kvlink import project_python
 from kvlink.paths import without_dot_slash
 from kvlink.shown_name import name_meant, names_meant, shown_name
-from kvlink.studio import agent_shell, kept_texts
+from kvlink.studio import agent_shell, kept_texts, take_back
 from kvlink.studio.terminals import CommandOver
 from kvlink.studio.terminals import possible as terminals_possible
 from kvlink.studio.agent_runs import NOT_LOOKED_AT, OUTPUT, Run, Texts, whole
@@ -49,7 +49,7 @@ from kvlink.studio.hidden_output import LEFT_OUT, ends, ends_without
 from kvlink.studio.key_texts import KeyTexts, not_keys
 from kvlink.studio.line_ends import plain
 from kvlink.studio.mcp_connector import stored_keys, without_keys
-from kvlink.studio import found_lines, git_source, last_step, ordinary_harm, stopping
+from kvlink.studio import found_lines, git_source, last_step, ordinary_harm, stopping, undo_marks
 from kvlink.studio.runs_later import WHY
 from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog, _mark
 from kvlink.studio.stashes import Stashes
@@ -249,7 +249,7 @@ def _ends_with_us(group: int) -> Optional[subprocess.Popen[bytes]]:
     return None
 
 
-OWN_CHANGES = ("write_file", "edit_file", "run_command")
+OWN_CHANGES = ("write_file", "edit_file", "run_command", take_back.TOOL)
 
 
 class _Picture(dict):
@@ -429,6 +429,7 @@ class CodingToolbox:
                     "required": ["path", "content"],
                 },
             },
+            take_back.SPEC,
             {
                 "name": "run_command",
                 "description": "Run a workspace shell/test command (thread-capped at 8, auto-rescans mutated files).",
@@ -564,6 +565,13 @@ class CodingToolbox:
 
         return rel_posix in self._knows and not _same_version(self._knows[rel_posix], text)
 
+    def _not_known(self, rel_posix: str, data: Optional[bytes]) -> bool:
+        """The same for bytes that KVDeck wrote there."""
+        try:
+            return data is None or self._changed_by_others(rel_posix, self.kernel.as_model_reads(rel_posix, data.decode("utf-8", errors="replace")))
+        except CutUnclear:
+            return True
+
     def knows_what_is_loaded(self) -> None:
         """At the start of a run: the model has the loaded files without reading them with a tool."""
         if self.mode != "kv_os":
@@ -603,6 +611,7 @@ class CodingToolbox:
         after_snap: Mapping[str, tuple[int, int]],
         loaded: Mapping[str, tuple[bool, str]] = {},
         by: str = "run_command",
+        leave: Collection[str] = (),
     ) -> dict[str, Any]:
         """Reconcile bash-mutated/created/deleted files into StudioKernel + 3-hash classifier.
 
@@ -623,7 +632,7 @@ class CodingToolbox:
         for rel_posix in all_paths:
             old_st = before_snap.get(rel_posix)
             new_st = after_snap.get(rel_posix)
-            if old_st == new_st:
+            if old_st == new_st or rel_posix in leave:
                 continue
             if old_st is None and end is not None and walk_place(rel_posix) > end:
                 continue  # it may have been there all along
@@ -684,7 +693,8 @@ class CodingToolbox:
                 should_silent = bool(delta["should_silent_swap"])
                 changed_syms = list((delta.get("symbol_changes") or {}).keys())
             if only_loaded:  # blanks count too, for whoever quotes or edits. A part that still stands in the file is not old
-                should_silent = shown == before if whole else bool(before.strip()) and before.strip() in shown
+                # With a save or an Undo in KVDeck the loaded text is the new one already. But what a command such as `cat` has shown of it is not
+                should_silent = rel_posix not in self.read_files and (shown == before if whole else bool(before.strip()) and before.strip() in shown)
                 should_silent = should_silent or rel_posix in self._knows and not self._changed_by_others(rel_posix, shown)
 
             ast_sig = (
@@ -806,6 +816,7 @@ class CodingToolbox:
             files |= self._typed
         elif tool == "run_command":  # also a line that is too short to be known by its text (`files_shown`)
             files |= runs.named(str(args.get("command") or "")) | runs.named_in_output(str(args.get("command") or ""), str(result.get("for_model") or ""))
+        files |= set(result.get("named") or ()) if tool == take_back.TOOL else set()
         files, view = frozenset(self.kernel.in_the_project(kept_texts.files_of(args, result, files))), self._view()
         return [kept_texts.Source(files, cuts), kept_texts.Source(frozenset(f for f in files if f in read or self.kernel.model_may_see(f, view)), None)]
 
@@ -847,6 +858,8 @@ class CodingToolbox:
                     path=str(a.get("path") or ""),
                     content=str(a.get("content") or ""),
                 )
+            if tname == take_back.TOOL:
+                return take_back.take_back(self)
             if tname == "terminal":
                 return agent_shell.use(self, **{k: a[k] for k in ("type", "key", "terminal", "wait", "close") if a.get(k) is not None})
             if tname == "run_command":
@@ -1367,20 +1380,26 @@ class CodingToolbox:
     def look_after(self, command: str, before: SimpleNamespace, by: str = "run_command", used: Sequence[Any] = ()) -> tuple[Any, dict[str, Any]]:
         after = self.picture_after(before.snap, used)
         in_stash = self.stashes.after(command, still_runs=any(map(agent_shell.works, used)))
-        with self.kernel.graph.many_files():  # after a merge the graph is written once, not once for each file
-            rescan = self._sync_external_mutations(before.snap, after, before.loaded, by)
-        if before.meanwhile:
-            rescan.update(meanwhile=before.meanwhile["changed"], notices=[*before.meanwhile["notices"], *rescan["notices"]])
-        self._knows.update({f: _sha256_text(text) if (text := self._text_now(f)) is not None else "" for f in before.known})  # its own doing
         self.kernel.command_ends(before.writes)
         own = {f: w for f, w in before.writes.files.items() if w is not None}  # of KVDeck: the command may have changed it once more after that
+        # What stands there as the person saved it, or as Undo left it, is not the command's. `changed_elsewhere` tells the model before its next request
+        theirs = {f for f, (data, _) in own.items() if undo_marks.mark_now(self.kernel, f) == undo_marks.mark(data)}
+        with self.kernel.graph.many_files():  # after a merge the graph is written once, not once for each file
+            rescan = self._sync_external_mutations(before.snap, after, before.loaded, by, theirs)
+        if before.meanwhile:
+            rescan.update(meanwhile=before.meanwhile["changed"], notices=[*before.meanwhile["notices"], *rescan["notices"]])
+        for f in before.known - theirs:  # its own doing. Not what the person did before the command changed the file too, nor what came after the look at the folder
+            text, state = self._text_now(f), self._state_of(f)
+            if text is not None and ((f in before.snap or f in after) and after.get(f) != (state and state[:2]) or f in own and self._not_known(f, own[f][0])):
+                continue
+            self._knows[f] = "" if text is None else _sha256_text(text)
         newer = self.kernel.saved_since(before.saved).union(before.writes.files)
         steps = {f: e for f, e in before.steps.items() if f not in newer and (self.run is None or e.get("run") == self.run.id)}
         self.kernel.agent_runs.note_command(
             command, self._texts, before.snap, after, before.began, steps, newer - own.keys(), self.run, before.git is not False and before.git != git_state(self.workspace_root), own)
         told = [in_stash]
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):  # Git is slow or broken: what the command itself said counts more
-            changed = {f for f in {*before.snap, *after} if before.snap.get(f) != after.get(f)}  # also pictures: `rescan` has only files with text
+            changed = {f for f in {*before.snap, *after} - theirs if before.snap.get(f) != after.get(f)}  # also pictures: `rescan` has only files with text
             told.append(self.thrown_away.after(
                 command, self.run, changed.union((c["path"] for c in rescan["changed"]), rescan["deleted"]), lambda name: (self._texts.get(name) or (None,))[0]))
             told.append(self.thrown_away.not_yours(command, self.run))

@@ -252,7 +252,7 @@ class RunLog:
 
     def other_tool(self, name: str) -> bool:
         """Whether a tool may run of which nobody knows what it does."""
-        self.cannot(f"the agent used {name}, and KVDeck cannot take back what that did")
+        self.cannot("the agent took back an earlier change, and a second try could not begin from there" if name == "undo_last_answer" else f"the agent used {name}, and KVDeck cannot take back what that did")
         return not self.second
 
     def only_these(self) -> str:

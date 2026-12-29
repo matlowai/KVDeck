@@ -16,6 +16,7 @@ export function questionText(a) {
   if (tool === "term.run_command") return { title: "The agent wants to run a command", body: String(args.command || "") };
   if (tool === "term.read_output") return { title: `The output holds text of ${(args["holds text of"] || []).join(", ")}. May the model read it?`, body: String(args.command || "") };
   if (tool === "write_file" && args.path) return { title: "The agent wants to write a file", body: args.text ? `${args.path}\n\n${args.text}` : String(args.path) };
+  if (tool === "undo_last_answer") return { title: "The agent wants to take back its change of a file", body: `${args.path}\n\n${args.text}` };
   return { title: `Approval required: ${tool}`, body: JSON.stringify(args, null, 2) };
 }
 

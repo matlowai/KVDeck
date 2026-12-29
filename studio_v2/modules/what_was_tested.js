@@ -42,7 +42,7 @@ export function testedLine(receipt) {
   if (!receipt?.coding_agent) return "";
   const events = receipt.tool_events || [];
   const seen = new Set(events.flatMap((e) => (["edit_file", "write_file", "read_file"].includes(e.tool) ? [e.path, e.arguments?.path, ...(e.mutated_paths || [])] : [])));
-  const writes = (e) => ["edit_file", "write_file"].includes(e.tool) && e.mutated_paths?.length;
+  const writes = (e) => ["edit_file", "write_file", "undo_last_answer"].includes(e.tool) && e.mutated_paths?.length;
   if (!events.some(writes)) return "";
   // also a command that writes such a file, a formatter for example; what a build or a test tool makes is no change
   const edits = events.map((e, i) => (writes(e) || (e.tool === "run_command" && e.mutated_paths?.some((p) => seen.has(p))) ? i : -1)).filter((i) => i >= 0);

@@ -139,7 +139,7 @@ def _repeats(text: str, words: Collection[str]) -> bool:
 def kind_of(tool: str, result: Mapping[str, Any]) -> str:
     if tool == "run_command" and "exit_code" in result or tool == "terminal" and result.get("ok"):
         return "ran"
-    return "failed" if not result.get("ok") else "edited" if tool in ("edit_file", "write_file") else "read"
+    return "failed" if not result.get("ok") else "edited" if tool in ("edit_file", "write_file", "undo_last_answer") else "read"
 
 
 class Now:

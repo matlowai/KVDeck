@@ -221,7 +221,7 @@ def _files(ws: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize("how, may", [
     (["--no-tools"], set()), (["--no-tools", "--tools", "bash"], set()), (["--tools", ""], set()), (["--tools", "read"], {"read_file", "list_files", "grep_code", "mem_search"}),
-    (["--tools", "read_file"], {"read_file"}), (["--exclude-tools", "bash,write,edit"], OWN - {"run_command", "terminal", "write_file", "edit_file"}),
+    (["--tools", "read_file"], {"read_file"}), (["--exclude-tools", "bash,write,edit"], OWN - {"run_command", "terminal", "write_file", "undo_last_answer", "edit_file"}),
     (["--tools", "read,bash", "--exclude-tools", "bash"], {"read_file", "list_files", "grep_code", "mem_search"}),
 ])
 def test_what_is_switched_off_does_not_run(ws: Path, texts: Texts, how: list[str], may: set[str]) -> None:  # noqa: F811

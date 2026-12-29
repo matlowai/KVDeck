@@ -39,6 +39,7 @@ class WhatHappened:
     def __init__(self) -> None:
         self.tools = 0
         self.changed: dict[str, str] = {}  # file -> "changed", "new" or "deleted"
+        self.took_back = False  # what an earlier answer had changed (`undo_last_answer`)
         self.commands: list[tuple[str, Any, bool]] = []  # command, exit code, stopped before its end
 
     def _is(self, path: str, what: str) -> None:
@@ -62,6 +63,7 @@ class WhatHappened:
         ):
             for path in paths or ():
                 self._is(str(path), what)
+        self.took_back = self.took_back or tool == "undo_last_answer" and bool(res.get("mutated_paths"))
         if tool in ("bash", "run_command"):
             if "exit_code" in res:  # without one it was refused and did not run
                 self.commands.append((str(res.get("command") or ""), res["exit_code"], bool(res.get("aborted") or res.get("timed_out"))))
@@ -78,7 +80,7 @@ class WhatHappened:
             f"{len(names)} {'file' if len(names) == 1 else 'files'} {what} ({_names(names)})"
             for what in ("changed", "new", "deleted") if (names := sorted(p for p, w in self.changed.items() if w == what))
         ]
-        said = ", ".join(files) or "no file changed"
+        said = (", ".join(files) or "no file changed") + ("; the change of an earlier answer was taken back" if self.took_back else "")
         if not self.commands:
             return f"What was really done: {said}; no command was run."
         command, code, stopped = self.commands[-1]

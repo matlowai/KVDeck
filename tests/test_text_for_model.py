@@ -96,7 +96,7 @@ definitions.py:_bytes
 definitions.py:_read
 coding_workspace_api.py:get_git_before
 agent_shell.py:_read
-thrown_away.py:ThrownAway._now
+take_back.py:take_back thrown_away.py:ThrownAway._now
 """
 # No file of the workspace that a person loads: Studio's own state and pages, settings, receipts, media, the machine.
 OWN = """
@@ -282,7 +282,7 @@ TWICE = {
     "adapters.py:_inspect_helios_cgroup": 2, "brick_fronts.py:FrontStore._write": 2, "cockpit_telemetry.py:load_sidecar_telemetry": 5,
     "coding_ab.py:CodingABCoordinator._load_latest_session": 2, "coding_workspace_api.py:scan_project_customizations": 2,
     "cuts.py:CutList._read": 2, "cuts.py:CutList._write": 2,
-    "desk.py:Desk._write": 2, "graph.py:StudioGraph._load": 2, "guardrails.py:GuardrailsEngine.safe_read_text": 2,
+    "kernel.py:StudioKernel.read_changed_files": 2, "desk.py:Desk._write": 2, "graph.py:StudioGraph._load": 2, "guardrails.py:GuardrailsEngine.safe_read_text": 2,
     "guardrails.py:GuardrailsEngine._keep_damaged_file": 3,
     "hardware.py:verify_and_install_artifact": 2, "harness_bridge.py:processes": 3, "kernel.py:StudioKernel.discover_skins": 2,
     "kernel.py:StudioKernel.text_for_model": 2, "kernel.py:StudioKernel.list_files": 2,

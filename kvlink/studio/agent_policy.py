@@ -48,7 +48,7 @@ from kvlink.studio.adapters import (
     select_compose_mode_for_k,
     takes_kept_at,
 )
-from kvlink.studio import after_edit, asked_file
+from kvlink.studio import after_edit, asked_file, take_back
 from kvlink.studio.agent_room import FEW_CHARS, Room, as_file, sure
 from kvlink.studio.cloud_models import BrokeOff, shown_address
 from kvlink.studio.cut_note import cut_at_line, read_window
@@ -70,6 +70,8 @@ from kvlink.studio.part_ids import mark_of
 
 VALID_CONTEXT_MODES: tuple[str, ...] = ("kv_os", "legacy")
 DEFAULT_CONTEXT_MODE: str = "kv_os"
+
+OWN_WRITES = ("write_file", "edit_file", take_back.TOOL)
 
 # KVDeck-OS checkpoint policy and file working set
 MAX_HOT_GPU_BRICKS: int = 8
@@ -1750,6 +1752,8 @@ class KVOSPolicy:
             self._append_tail_tool_result(tool_call_id, tname, entry)
             return
 
+        if tname == take_back.TOOL:  # the text that stands there now is in none of its messages, so it may read these files again
+            self._read_counts = {k: v for k, v in self._read_counts.items() if k[0] not in (result.get("mutated_paths") or ())}
         if tname == "run_command":
             raw_cmd = re.sub(r"\s+", " ", str(call.get("arguments", {}).get("command") or "")).strip()
             runner, target = semantic_probe_key(raw_cmd)
@@ -3589,11 +3593,13 @@ class CodingAgentRunner:
                     break
                 consecutive_cutoffs = refused_in_a_row = 0
                 may_go_on = (self.max_rounds is None or round_idx < self.max_rounds) and not expired()
-                if may_go_on and tool_names and not asked_to_do_it and (
+                not_so = take_back.TOOL in tool_names and not tool_events and written_calls.says_it_takes_back(reply, user_prompt)
+                if may_go_on and tool_names and not asked_to_do_it and (not_so or
                         ends_with_a_call and reply.rstrip().endswith("\n</function>") and not there or written_calls.no_answer_yet(reply, tool_names.__contains__, user_prompt)):
                     asked_to_do_it = True  # once in a run
-                    yield ("tool_parse_error", {"round": round_idx, "errors": [written_calls.NOT_DONE], "will_retry": True})
-                    self._note(self._meant_or_not(written_calls.NOT_DONE))
+                    why = written_calls.NOT_TAKEN_BACK if not_so else written_calls.NOT_DONE
+                    yield ("tool_parse_error", {"round": round_idx, "errors": [why], "will_retry": True})
+                    self._note(self._meant_or_not(why))
                     may_stand, final_text = reply, ""
                     answered.append(reply)  # it stays, however the run ends
                     continue
@@ -3648,7 +3654,7 @@ class CodingAgentRunner:
                 for idx_c, call in enumerate(calls):
                     if self._aborted or expired():
                         break
-                    if call["name"] in ("write_file", "edit_file"):
+                    if call["name"] in OWN_WRITES:
                         round_had_code_edit = True
                     elif call["name"] == "run_command":
                         round_had_cmd = True
@@ -3687,7 +3693,7 @@ class CodingAgentRunner:
                         self.policy.record_tool_outcome(call, out, sources=sources)
                     if self.shadow is not None:
                         self.shadow.record_tool_outcome(call, out)
-                    if call["name"] in ("write_file", "edit_file") and out.get("ok"):
+                    if call["name"] in OWN_WRITES and out.get("ok"):
                         only_commands.edited()
                     elif call["name"] == "run_command":
                         round_had_code_edit |= only_commands.ran(str(out.get("command") or ""), out, in_stash=bool(box.stashes.left()))

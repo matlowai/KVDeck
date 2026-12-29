@@ -120,7 +120,7 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
-from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, cut_answers, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, part_ids, renames, second_reader, second_try, stopping, undo_marks
+from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, cut_answers, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, part_ids, renames, second_reader, second_try, stopping, told_of_undo, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
 from kvlink.studio.read_ahead import ReadAhead
 from kvlink.studio.on_card import OnCard
@@ -2862,6 +2862,8 @@ class StudioKernel:
                     "context_mode": eff_mode,
                     "coding_agent": True,
                     **self.agent_runs.told.of_new(getattr(runner.toolbox.run, "id", None)),
+                    **({told_of_undo.TOOK: runner.toolbox.run.took_back} if runner.toolbox.run.took_back else {}),
+                    **({told_of_undo.BEYOND: beyond} if runner.toolbox.run.not_back and (beyond := self.agent_runs.beyond_undo(runner.toolbox.run.id, runner.toolbox.run.not_back)) else {}),
                     "session_id": session_id or self._default_session_id,
                     "aborted": bool(final_receipt.get("aborted")),
                     **({"stopped": stopping.mark([p for e in final_receipt.get("tool_events") or [] for p in e.get("mutated_paths") or []], final_receipt.get("not_read"))} if final_receipt.get("aborted") else {}),
@@ -4978,7 +4980,7 @@ class StudioKernel:
                 self.adapter.evict_brick(bid)
             except Exception:
                 pass
-        self._try_sync_kv_nonfatal()
+        self._store_soon()
 
     def exchange_files(self, files: Mapping[str, Optional[bytes]], expected: Mapping[str, Optional[bytes]], label: str = "") -> None:
         """Another version of several files, all or none (see `_put_files`). With a label it is one entry in the undo list."""
@@ -5241,7 +5243,7 @@ class StudioKernel:
                     self._refresh_mounted_file_brick(rel, text, promote_hot=True)
             with self._lock:
                 self.bus_revision += 1
-            self._try_sync_kv_nonfatal()
+            self._store_soon()
         elif kind in ("kv_mount", "kv_evict", "kv_excise", "kv_reorder", "lens_switch", "snapshot_restore", "headroom_promote"):
             with self._lock:
                 prev_ids = {b["id"] for b in self.active_bricks}
@@ -7082,14 +7084,7 @@ class StudioKernel:
                     self.adapter.evict_brick(brick["id"])
                 except Exception:
                     pass
-            if store_later and getattr(self.adapter, "supports_kv_bricks", False):
-                with self._lock:  # a question that has read the deck between the first number and the new text of the brick must not keep what it joined
-                    self.bus_revision += 1
-                with self.defer_kv_sync():
-                    sync_res = self._try_sync_kv_nonfatal()
-                self.store_when_quiet(tell=False)
-            else:
-                sync_res = self._try_sync_kv_nonfatal()
+            sync_res = self._store_soon() if store_later else self._try_sync_kv_nonfatal()
         mid_bus_receipt: Optional[dict[str, Any]] = None
         if brick:
             ordered_meta = list(sync_res.get("brick_meta") or []) if isinstance(sync_res, dict) else []
@@ -7788,6 +7783,10 @@ class StudioKernel:
                     if done is not None:
                         done.remove(name)
                     break
+                if text is not None:  # a save writes the file under this lock: what has come since the reading is the newer text
+                    with contextlib.suppress(OSError, AccessDeniedByGuardrail):
+                        if (since := _stamp(path.stat())) != now:
+                            text, now = self.guardrails.safe_read_text(name, actor="human", max_bytes=None)[0], since
                 what = self._take_over(name, text)
                 if what:
                     self._touch([str(b["id"]) for b in self.active_bricks if name in _files_of(b)])
@@ -8647,6 +8646,17 @@ class StudioKernel:
         """
         self._to_store, self._tell_storing = object(), tell or self._tell_storing
         self._arm_front_refresh()
+
+    def _store_soon(self) -> dict[str, Any]:
+        """The bricks of the deck have their new text. The model server gets it when it is quiet (`store_when_quiet`), and nobody waits for that."""
+        if not getattr(self.adapter, "supports_kv_bricks", False):
+            return self._try_sync_kv_nonfatal()
+        with self._lock:  # a question that has read the deck between the first number and the new text of the brick must not keep what it joined
+            self.bus_revision += 1
+        with self.defer_kv_sync():
+            done = self._try_sync_kv_nonfatal()
+        self.store_when_quiet(tell=False)
+        return done
 
     def _not_stored(self) -> list[dict[str, Any]]:
         return [b for b in self._files_on_card() if b.get("residency") != "VRAM_ACTIVE" or b["id"] in self._pending_patch_ids]
@@ -11005,6 +11015,7 @@ class StudioKernel:
         self._note_lost(plan.resident if plan else None)
         with self._lock:
             self._syncs += 1
+            owed = self._to_store
         try:
             result = self._sync_kv(override_bricks, model_id, view, skip_mount, system_prompt, plan)
             if plan is not None:
@@ -11062,13 +11073,15 @@ class StudioKernel:
             else:
                 refused += 1
         except RuntimeError as e:
+            # A save or an Undo does not wait for the server, so many can come while one file is stored. A question is not given up for them: it begins again
+            by_person = getattr(self._doing, "question", False) and not getattr(self._doing, "idle", False) and self._to_store not in (None, owed)
             if was_no_place(e) and isinstance(adapter, HeliosAdapter) and self.kept.make_a_place():
                 refused, override_bricks = 0, override_bricks if narrowed else None
                 why = "the server had no place for a state"
-            elif narrowed or tries <= 1 or "Studio bus changed" not in str(e) or (override_bricks is not None and self._room_moves == moved):
+            elif narrowed or tries <= 1 and not by_person or "Studio bus changed" not in str(e) or (override_bricks is not None and self._room_moves == moved):
                 raise
             else:
-                tries -= 1  # a loaded file changed meanwhile (a command of the agent, another window), or another question made room
+                tries -= not by_person  # a loaded file changed meanwhile (a command of the agent, another window), or another question made room
                 override_bricks, refused = None, 0
                 why = "the deck changed"
         finally:

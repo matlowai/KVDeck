@@ -417,7 +417,7 @@ def format_ansi_diff_preview(
         lat = result.get("latency_ms", 0.0)
         return _style(f"[done] mcp_call {qual} ({lat} ms)", ANSI_GREEN, enabled=color)
 
-    found = one_line(result.get("summary") or "") if tname in SEARCHES else ""
+    found = one_line(result.get("summary") or "") if tname in (*SEARCHES, "undo_last_answer") else ""
     return _style(f"[done] {tname}{f': {found}' if found else ''}", ANSI_GREEN, enabled=color)
 
 

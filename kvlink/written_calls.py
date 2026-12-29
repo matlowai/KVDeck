@@ -41,6 +41,7 @@ BROKEN_OFF = "it breaks off before its end"
 OWN_FORM = "it is in a form that is not known here"
 MADE_UP = "it is in a form that is not known here, and what stood behind it as a result was written by you: nothing was run and nothing was read"
 NOT_DONE = "it says that you will do something now, or holds a command as text, and has no tool call"
+NOT_TAKEN_BACK = "it says that you take a change back, and no tool was called, so every file is as it was"
 ONLY_SAID = "you wrote that you will look something up, and then ended without a tool call"
 EMPTY = "your last reply held nothing but thoughts"
 IN_THINKING = "it stands in your thinking, and the answer behind it is empty"
@@ -937,6 +938,17 @@ def no_answer_yet(text: str, known: Callable[[str], bool], asked: str = "") -> b
     if block and does_it_now(text[: block.start()].rstrip().rpartition("\n")[2], True, True):
         return not _ONLY_TELL.search(asked)
     return only_said(text, asked, runs=True)
+
+
+_TAKES_BACK = re.compile(
+    r"\s*(?:I'll|I will|I am going to|I'm going to|Let me)\s+(?:now\s+|just\s+)?(?:(?:take|put|roll)\b(?! (?:a|another|one) (?:\w+ )?(?:step|look)\b)[^.\n]{0,60}\bback|undo|revert|restore)\b"
+    r"(?![^.\n]*\b(?:only (?:if|when|once|after)|if you|unless|nothing)\b)", re.I)
+
+
+def says_it_takes_back(text: str, asked: str = "") -> bool:
+    """Whether an answer begins with "I'll take back the change from my last answer." Nothing in it has called a tool: then it is not so, and one of
+    them went on with "The undo is complete". Seen in 3 of 360 such requests (December 29, 2026). Of 320 answers without a call it holds for these."""
+    return bool(_TAKES_BACK.match(text.replace("\u2019", "'"))) and not _ONLY_TELL.search(asked)
 
 
 def for_the_model(errors: Sequence[str], ran: int = 0) -> str:

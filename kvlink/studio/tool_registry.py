@@ -387,7 +387,7 @@ class StudioToolRegistry:
                         "source": "studio_coding",
                         "summary": str(spec.get("description") or ""),
                         "schema": copy.deepcopy(spec.get("parameters") or {}),
-                        "policy": "confirm" if spec["name"] in ("write_file", "edit_file", "run_command") else "auto",
+                        "policy": "confirm" if spec["name"] in ("write_file", "edit_file", "run_command", "undo_last_answer") else "auto",
                     })
             except Exception:
                 pass

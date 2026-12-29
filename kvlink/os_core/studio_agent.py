@@ -30,7 +30,7 @@ from types import SimpleNamespace
 from typing import Any, Iterator, Mapping, Optional, Sequence, TextIO
 
 from kvlink.shown_name import plain_text, shown_name
-from kvlink.studio import agent_runs, going_on, kept_texts, stopping, talks
+from kvlink.studio import agent_runs, going_on, kept_texts, stopping, take_back, talks
 from kvlink.studio.adapters import CloudAdapter
 from kvlink.studio.cloud_models import OPENAI, is_official
 from kvlink.studio.cuts import CutUnclear
@@ -49,10 +49,10 @@ OLDER = ("old", "terminal")
 TALKS = "studio_talks.jsonl"  # beside the talks of the older agent: which of Studio's conversations were held in the terminal, and when
 # The names of the tools as `--tools` and `--mode json` have had them, and what does the same here.
 GROUPS = {
-    "read": ("read_file", "list_files", "grep_code", "mem_search"), "write": ("write_file",), "edit": ("edit_file",), "bash": ("run_command", "terminal"),
+    "read": ("read_file", "list_files", "grep_code", "mem_search"), "write": ("write_file", "undo_last_answer"), "edit": ("edit_file",), "bash": ("run_command", "terminal"),
     "mem.search": ("mem_search",),
 }
-OWN = frozenset({"list_files", "grep_code", "mem_search", "read_file", "edit_file", "write_file", "run_command", "terminal", "kv_w0_pin", "kv_w0_unpin", "kv_offload"})
+OWN = frozenset({"list_files", "grep_code", "mem_search", "read_file", "edit_file", "write_file", "undo_last_answer", "run_command", "terminal", "kv_w0_pin", "kv_w0_unpin", "kv_offload"})
 OF_THE_OLDER = frozenset({"consult_oracle", "mcp_discover", "mcp_call", "ast.mount", "kv.yoink", "kv.reload", "kv.update_memory", "kv.commit_turn"})
 _TOOLS = {"read_file": "read", "write_file": "write", "edit_file": "edit", "run_command": "bash"}
 _NAMES = {"token": "content", "reasoning": "think", "tool_parse_error": "parse_error_r4"}
@@ -85,7 +85,10 @@ def only_tools(args: argparse.Namespace) -> Optional[frozenset[str]]:
         return frozenset()
     if allowed is None and not without:
         return None
-    return (OWN if allowed is None else _meant(allowed) & OWN) - _meant(without or ())
+    gone = _meant(without or ())
+    if gone & {"write_file", "edit_file"}:  # whoever names one of these wants the agent to leave files alone, or some ways to change them. Before this tool that was all of them
+        gone |= {take_back.TOOL}
+    return (OWN if allowed is None else _meant(allowed) & OWN) - gone
 
 
 def one_question(args: argparse.Namespace) -> bool:
@@ -475,6 +478,8 @@ class StudioAgent:
         elif asked["tool_name"] == agent_runs.OUTPUT:
             text = (f"What this command printed holds text of {agent_runs.all_names(args['holds text of'])}, hidden from models. May the model read it?\n"
                     f"  {plain_text(args.get('command'))}\n{asked.get('why') or ''}").rstrip()
+        elif asked["tool_name"] == take_back.TOOL:
+            text = f"May {shown_name(str(args['path']))} be written? {plain_text(args['text'])}"
         elif "text" in args and "path" in args:
             old, new = (str(self._last_call.get(name) or "") for name in ("old_text", "new_text"))
             edit = args["text"] == f"Instead of:\n{old}\n\nThis:\n{new}"  # as `CodingToolbox.edit_file` writes it: each part is shortened for itself

@@ -53,7 +53,7 @@ Each question goes out with the questions and answers before it. If they no long
 
 **The window has the same coding agent.** `kvdeck chat` without a question opens it. Conversations, files and Undo are those of the page. `KVDECK_CHAT_AGENT=old kvdeck chat` opens the window with the agent from before.
 
-- `/diff` shows what the last answer changed, `/diff all` everything since you last kept it with `/keep` or on the page, also from other conversations, `/diff FILE` one file whole. `/undo` takes back a whole answer, `/redo` brings it back.
+- `/diff` shows what the last answer changed, `/diff all` everything since you last kept it with `/keep` or on the page, also from other conversations, `/diff FILE` one file whole. `/undo` takes back a whole answer, `/redo` brings it back. If you write “take your change back” instead, the agent does the same with its last change, and `/undo` right after that brings it back.
 - `/talks` shows the conversations of the project and `/talks 2` goes on with one. Its files are loaded with it, as on the page. `/new` begins one, and what is loaded stays loaded. `-c` goes on with the last one of the terminal.
 - `/model` shows the models on this computer and those of your own list, `/model 2` changes to one. A model that is off is loaded after one question that says what is unloaded for it; a server that KVDeck did not start, you end yourself.
 - If the program is killed in the middle of an answer, `-c` finds the question and what was done. `/undo` takes it back, unless the page or another window was open on this project before: only the first one keeps the steps for Undo.

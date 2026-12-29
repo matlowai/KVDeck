@@ -25,6 +25,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Optional, Sequenc
 
 from kvlink.shown_name import plain_text, shown_name
 from kvlink.studio import stopping
+from kvlink.studio.told_of_undo import TOOK
 
 NOTE_S = 5.0  # so often what has been written goes to the disk while an answer runs. By the clock: words come many times a second
 _running_here: set[str] = set()  # the answers that run in this program, by their ids
@@ -212,7 +213,8 @@ class Lines:
         if runner is None:
             return {}
         events = [{k: v for k, v in e.items() if k != "raw_text"} for e in list(runner.so_far.get("tool_events") or ())]
-        return {"run": getattr(runner.toolbox.run, "id", ""), "tool_events": events}
+        run = runner.toolbox.run
+        return {"run": getattr(run, "id", ""), "tool_events": events, **({TOOK: run.took_back} if getattr(run, "took_back", "") else {})}
 
     def elsewhere(self) -> set[str]:
         """The conversations in which another KVDeck on this project is answering now."""
@@ -274,7 +276,7 @@ class Lines:
         if why.get("ended") and (said := until_then_words(events, at)):
             mark.update(done=said, **({"commands": n} if (n := len(_commands(events))) else {}), **({"under_way": True} if at.get("command") else {}))
         receipt = {"stopped": {"files": files, **mark}, "behind": sorted({*(line.get("behind") or ()), *files}),  # it has written those: its words may repeat them
-                   **({"coding_agent": True, "tool_events": events} if events else {}), **({"run": did["run"]} if did.get("run") else {})}
+                   **({"coding_agent": True, "tool_events": events} if events else {}), **({"run": did["run"]} if did.get("run") else {}), **({TOOK: did[TOOK]} if did.get(TOOK) else {})}
         return {
             "id": turn_id(str(line.get("id") or "")), "user": str(line["question"]), "assistant": text, "kind": str(line["kind"]),
             "paged_out": False, "has_thinking": False, "persisted": True, "ts": now, "receipt": receipt,

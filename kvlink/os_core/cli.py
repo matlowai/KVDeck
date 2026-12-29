@@ -519,6 +519,8 @@ def format_compact_diff_summary(
     if tname == "mcp_call":
         qual = str(result.get("qualified_name") or f"{arguments.get('server', '')}.{arguments.get('tool', '')}")
         return f"[done] mcp_call {qual} ({result.get('latency_ms', 0)}ms)"
+    if tname == "undo_last_answer":
+        return f"[done] {tname}: {result.get('summary')}"
     return f"[done] {tname}"
 
 

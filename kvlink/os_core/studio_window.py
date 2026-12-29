@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterator, Optional, TextIO
 
 from kvlink.shown_name import plain_text, shown_name
-from kvlink.studio import load_here, talks
+from kvlink.studio import load_here, talks, told_of_undo
 from kvlink.studio.adapters import AUTO_COMPOSE_MODE, COMPOSE_MODES, split_model_spec
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.loading import Loader
@@ -105,6 +105,7 @@ class StudioWindow(StudioAgent):
         self.repairs = SimpleNamespace(working=contextlib.nullcontext)
         self.conversation = SimpleNamespace(at_start=self._at_start)
         self._refused: set[str] = set()  # runs of which /undo has taken back what it could; the next one goes to the step before
+        self._brought: set[str] = set()  # what the agent had taken back, and /undo or /redo has brought back as far as it could
         self._can_come_back = self._went = ""  # what the last /undo took back, and its files
 
     def _at_start(self) -> str:
@@ -132,8 +133,11 @@ class StudioWindow(StudioAgent):
         if (broke := self._broke_off(self.tid)) is not None:
             left = {*(broke.get("files") or ())} - {*((turns[-1].get("receipt") or {}).get("taken_back") or ())}
             undo = bool(left) and any(e.get("run") == run and not e["reverted"] for e in self.kernel.undo_stack) if (run := (turns[-1].get("receipt") or {}).get("run")) else False
-            can = ("You have taken back since what it changed. " if broke.get("files") and not left else "") + 'Say "go on"' + (", or /undo takes back what the answer changed" if undo else "")
+            by_agent = bool((turns[-1].get("receipt") or {}).get(told_of_undo.BY_AGENT))
+            can = (f"{'The agent has' if by_agent else 'You have'} taken back since what it changed. " if broke.get("files") and not left else "") + 'Say "go on"' + (", or /undo takes back what the answer changed" if undo else "")
             no = "/undo cannot take back what it changed: another KVDeck was open on this project, and only the first one keeps the steps." if left and not undo else ""
+            if self._agent_took_back():
+                can, no = 'It had taken back the change of an earlier answer. Say "go on", or /undo brings that change back', ""
             said.append(" ".join(filter(None, ["KVDeck was ended in the middle of the last answer.", str(broke.get("done") or ""), f"{can}.", no])))
         return "\n".join(said)
 
@@ -465,6 +469,13 @@ class StudioWindow(StudioAgent):
         here = any((t.get("receipt") or {}).get("run") == run for t in self._turns())  # a branch has it too
         return f"\u201c{_begin(turn.get('user'))}\u201d{'' if here else ', in another conversation'}"
 
+    def _agent_took_back(self) -> str:
+        """The Undo by which the last answer here took back an earlier one, as long as nobody has brought that back."""
+        turns = self._turns()
+        undo = str((turns[-1].get("receipt") or {}).get(told_of_undo.TOOK) or "") if turns else ""
+        turn = self.kernel.agent_runs.told._turn(undo.partition(" ")[0]) if undo else None
+        return undo if undo not in self._brought and turn is not None and (turn.get("receipt") or {}).get(told_of_undo.BY_AGENT) else ""
+
     def _do_diff(self, arg: str) -> str:
         k = self.kernel
         all_of_it, _, name = arg.partition(" ") if arg.split()[:1] == ["all"] else ("", "", arg)
@@ -502,6 +513,13 @@ class StudioWindow(StudioAgent):
 
     def _do_undo(self, _: str) -> str:
         """All of an answer at once: half of its changes taken back would be a state that nobody made."""
+        if undo := self._agent_took_back():  # that is what the last answer did. Else this would take back an older answer, and nobody asked for that
+            res = self.kernel.agent_runs.again(undo)
+            if not res["ok"] or res.get("text"):  # it cannot do more, and must not stand in front of the older steps for ever
+                self._brought.add(undo)
+            if not res["ok"]:
+                raise ValueError(f"{res['error']} /undo again goes to the step before.")
+            return f"The last answer had taken back the change of an earlier one. That change stands again. {res['text']}".rstrip()
         said = " Another KVDeck works on this project and keeps the steps; here only those of this window can be taken back." if self.keep and not self.kernel.undo_kept.alone else ""
         runs = self.kernel.agent_runs
         with self.kernel._lock:
@@ -529,6 +547,8 @@ class StudioWindow(StudioAgent):
         return f"Taken back: {what}{'. Not taken back: ' + '; '.join(stays) if stays else ''}.{said}"
 
     def _do_redo(self, _: str) -> str:
+        if undo := self._agent_took_back():
+            self._can_come_back, self._went = undo, ""
         undo, self._can_come_back = self._can_come_back, ""
         res = self.kernel.agent_runs.again(undo) if undo else {"ok": False, "error": "There is nothing to bring back."}
         if not res["ok"]:

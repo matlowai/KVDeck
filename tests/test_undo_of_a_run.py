@@ -170,3 +170,32 @@ def test_an_undo_that_fails_half_way_leaves_the_command_its_change(kernel, tmp_p
 
     step = meanwhile(kernel, tmp_path, does, "echo 'A = 3' > src/a.py")
     assert kernel.undo_event(step["id"])["ok"] and text(kernel, "a") == "A = 2\n"
+
+
+@pytest.mark.parametrize("what", ["Undo", "save", "Undo of a new file"])
+def test_the_model_does_not_hear_that_its_command_changed_what_the_person_did(kernel, tmp_path, monkeypatch, what):
+    """It hears before its next request that somebody else did. Until then it took that for its own work, and could write over it."""
+    asked, stream = [], kernel.adapter.stream_completion
+    monkeypatch.setattr(kernel.adapter, "stream_completion", lambda *a, **kw: (asked.append(repr((a, kw))), stream(*a, **kw))[1])
+    if what == "Undo of a new file":
+        run(kernel, call("write_file", path="src/new.py", content="N = 1\n"))
+    else:
+        run(kernel, call("edit_file", path="src/a.py", old_text="A = 1", new_text="A = 2"))
+    first, name = next(e for e in reversed(kernel.undo_stack) if e["revert"].get("wrote")), "src/new.py" if what == "Undo of a new file" else "src/a.py"
+    began, go, events = tmp_path / "began", tmp_path / "go", []
+    reads = call("read_file", path=name)
+    command = call("run_command", command=f"touch {began}; until [ -e {go} ]; do sleep 0.05; done; echo 'C = 3' > src/c.py")
+    other = threading.Thread(target=lambda: events.extend(run(kernel, reads, command)))
+    other.start()
+    try:
+        until = time.monotonic() + 30
+        while not began.exists() and time.monotonic() < until:
+            time.sleep(0.02)
+        assert kernel.write_file(name, "MINE\n")["ok"] if what == "save" else kernel.undo_event(first["id"])["ok"]
+    finally:
+        go.touch()
+        other.join(60)
+    done = [p for n, p in events if n == "tool_result" and p.get("tool") == "run_command"][-1]
+    assert (done.get("result") or done)["mutated_paths"] == ["src/c.py"] and f"[file_changed {name}" not in str(done)
+    said = asked[-1][asked[-1].index("run_command") :]
+    assert "not by you" in said and name in said[: said.index("not by you") + 1][-200:]

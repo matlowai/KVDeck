@@ -262,15 +262,20 @@ def _named(files: Sequence[str], may_name: Callable[[str], bool]) -> str:
 
 
 def _with_undo(turn: Mapping[str, Any], may_name: Callable[[str], bool]) -> Mapping[str, Any]:
-    """An answer whose changes the person has taken back since: else the model tells of them as if they were there."""
+    """An answer whose changes the person, or the agent for them, has taken back since: else the model tells of them as if they were there."""
     from kvlink.studio.old_answers import WITHHELD
 
     whole, part = ((turn.get("receipt") or {}).get(key) for key in (told_of_undo.WHOLE, told_of_undo.PART))
     if not (whole or part) or turn.get("assistant") == WITHHELD:
         return turn
-    note = " ".join(filter(None, [
-        f"[The person has taken back what this answer changed in: {_named(whole, may_name)}. These files are as they were before it.]" if whole else "",
-        f"[The person has taken back a part of what this answer changed in: {_named(part, may_name)}. Read these files before you say what stands there.]" if part else ""]))
+    own = {*((turn.get("receipt") or {}).get(told_of_undo.BY_AGENT) or ())}
+    notes = []
+    for who, its in (("The person has", lambda f: f not in own), ("You have", lambda f: f in own)):
+        if files := [f for f in whole or () if its(f)]:
+            notes.append(f"[{who} taken back what this answer changed in: {_named(files, may_name)}. These files are as they were before it.]")
+        if files := [f for f in part or () if its(f)]:
+            notes.append(f"[{who} taken back a part of what this answer changed in: {_named(files, may_name)}. Read these files before you say what stands there.]")
+    note = " ".join(notes)
     return {**turn, "assistant": f"{str(turn.get('assistant') or '').rstrip()}\n\n{note}".lstrip()}
 
 
