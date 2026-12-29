@@ -248,6 +248,7 @@
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
   }
 
+  .toast-act { margin-left: 12px; }
   .toast.is-error { border-color: var(--red-bd); color: var(--red); }
 
   @media (max-width: 1040px) {

@@ -1807,9 +1807,9 @@ function wireEvents() {
     symbols: () => skinHost.codeView.symbols(),
     onOpenFile: openInEditor,
     onTerminal: () => showTerminal(),
-    onSearchFiles: async () => {
+    onSearchFiles: async (replace) => {
       await showCode();
-      skinHost.codeView.startSearch();
+      skinHost.codeView.startSearch("", replace);
     },
   });
 

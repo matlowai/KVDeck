@@ -744,6 +744,15 @@ class CutList:
         with self._lock:
             return {r["path"] for r in self._rows}
 
+    def renamed(self, old: str, new: str) -> None:
+        """It is known that this is the same file (else see `meet`), so its cuts go along whatever its text is."""
+        def change(rows: list[dict[str, Any]], _: bytes) -> None:
+            for r in rows:
+                if r["path"] == old:
+                    r["path"] = new
+        if old != new and old in self.paths():
+            self._change(change)
+
     def of(self, path: str) -> list[dict[str, Any]]:
         """The cuts of a file as the page may show them."""
         self.look()

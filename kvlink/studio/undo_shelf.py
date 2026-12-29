@@ -246,11 +246,14 @@ class Shelf:
         """After an Undo that was broken off a file for the exchange can lie beside the real one. It goes if its text is kept here, or is the one that Undo was writing."""
         rows = self._read("WHERE undo=(SELECT undo FROM files ORDER BY id DESC LIMIT 1)")
         known = {r["sha"] for r in rows} | {r["put"] for r in rows}
+        names: dict[Path, set[str]] = {}
         for r in rows:
             place = self.kernel.workspace_root / r["path"]
+            names.setdefault(place.parent, set()).add(place.name)
+        for folder, its in names.items():  # each folder once: there can be thousands of files in it, and this is at every start
             with contextlib.suppress(OSError):
-                for left in list(place.parent.glob(f"{glob.escape(place.name)}.kvstudio.*.tmp")):
-                    if not _runs(left.name.split(".")[-3]) and not left.is_symlink() and _mark(left.read_bytes()) in known:
+                for left in list(folder.glob("*.kvstudio.*.tmp")):
+                    if left.name.rsplit(".kvstudio.", 1)[0] in its and not _runs(left.name.split(".")[-3]) and not left.is_symlink() and _mark(left.read_bytes()) in known:
                         left.unlink()
 
     # -- the line above the page

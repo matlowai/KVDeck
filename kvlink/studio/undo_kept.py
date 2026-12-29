@@ -32,8 +32,9 @@ if TYPE_CHECKING:
 SHARE = 100
 KEYS = ("id", "kind", "label", "ts", "told", "aside", "lost", "left", "forgotten", "run", "run_seen", "run_kept", "who", "head", "files")
 FILES = ("file_write", "multi_file_commit", "file_split")
+FOLDERS = ("made", "folders", "links")  # in a step on files that the person did by hand (`by_hand`): it can be on these alone
 DECK = ("kv_mount", "kv_evict", "kv_excise", "kv_reorder", "lens_switch", "snapshot_restore", "headroom_promote")
-PLAIN = ("graph_reorder", "pinned_library_add", "pinned_library_delete", "thread_delete", "thread_rename", "thread_open", "kv_pin")
+PLAIN = ("graph_reorder", "pinned_library_add", "pinned_library_delete", "thread_delete", "thread_rename", "thread_open", "kv_pin", "file_move")
 ROOM = "the disk had no room for its texts"
 FORGOTTEN = "a file in it was forgotten, and its text is gone"
 HIDDEN = "a file in it is hidden from models now, and its text is not kept"
@@ -208,6 +209,9 @@ class UndoKept:
             out["revert"] = {key: value for key, value in rev.items() if key != "thread"}  # a conversation lies in a file of its own
         else:
             out["lost"] = SESSION
+        if self._too_large(texts.values()):  # it would push all others out and then go itself. In memory it stays
+            texts.clear()
+            out = {**{a: b for a, b in out.items() if a != "revert"}, "lost": ROOM, "left": list(dict.fromkeys([*(e.get("left") or ()), *self.kernel._files_before(e)]))}
         try:
             return json.dumps(out)
         except (TypeError, ValueError):
@@ -218,7 +222,7 @@ class UndoKept:
         """What of a step can change."""
         rev = e["revert"]
         return (e.get("told"), e.get("lost"), e.get("run_seen"), json.dumps(e.get("run_kept")), json.dumps(rev.get("wrote")), len(rev.get("files") or ()), json.dumps(rev.get("rights")), json.dumps([e.get("left"), e.get("forgotten")]), e.get("head"), e["label"],
-                len(rev.get("active_bricks") or ()), len(rev.get("vault_bricks") or ()))
+                json.dumps([rev.get(key) for key in ("begun", "along", "dark", *FOLDERS)]), len(rev.get("active_bricks") or ()), len(rev.get("vault_bricks") or ()))
 
     def keep(self, look: bool = False) -> bool:
         """Bring the file up to the list in memory. `look`: the rules may have changed, so every step on files is asked again.
@@ -226,7 +230,7 @@ class UndoKept:
         k = self.kernel
         if self._db is None:
             return False
-        with k._lock:
+        with k._lock, k.guardrails.one_look():
             steps = {e["id"]: e for e in k.undo_stack if not e["reverted"]}
             gone = [i for i in self._said if i not in steps]
             some = self._without([e for i, e in steps.items() if look or self._said.get(i, ("",))[1:] != self._sign(e)], self._hidden_now(), HIDDEN)
@@ -262,10 +266,39 @@ class UndoKept:
                 return False
         return True
 
+    def begun(self, e: dict[str, Any], what: str) -> None:
+        """Note in this step what is being done with it, "" when it is over (`by_hand.after_a_stop`). One word, so its texts are not looked at again."""
+        rev, same = e["revert"], self._said.get(e["id"], ("",))[1:] == self._sign(e)
+        rev.pop("begun", None)
+        rev.update({"begun": what} if what else {})
+        if not same or self._db is None:
+            self.keep()
+            return
+        with self.kernel._lock, contextlib.suppress(sqlite3.Error):
+            with self._db:
+                self._db.execute(f"UPDATE steps SET said={'json_set(said, ?, ?)' if what else 'json_remove(said, ?)'} WHERE id=?", ("$.revert.begun", *([what] if what else []), e["id"]))
+            self._said[e["id"]] = (self._said[e["id"]][0], *self._sign(e))
+
+    def _size(self) -> int:
+        return int(self._db.execute("SELECT COALESCE(SUM(LENGTH(data)),0) FROM texts").fetchone()[0]) if self._db is not None else 0
+
+    def room(self) -> int:
+        """So many bytes of texts may lie on the disk, for all steps together. 0: they are only in memory."""
+        return (shutil.disk_usage(self.kernel.state_dir).free + self._size()) // SHARE if self._db is not None else 0
+
+    def _too_large(self, texts: Collection[bytes]) -> bool:
+        size, room = 0, self.room()
+        if sum(map(len, texts)) <= room:
+            return False
+        for data in texts:  # they lie there packed
+            size += len(zlib.compress(data, 1))
+            if size > room:
+                return True
+        return False
+
     def _fit(self) -> None:
         assert self._db is not None
-        size = self._db.execute("SELECT COALESCE(SUM(LENGTH(data)),0) FROM texts").fetchone()[0]
-        room = (shutil.disk_usage(self.kernel.state_dir).free + size) // SHARE
+        size, room = self._size(), self.room()
         while size > room:
             oldest = self._db.execute("SELECT id FROM steps WHERE texts != '[]' ORDER BY n LIMIT 1").fetchone()
             if oldest is None:
@@ -279,7 +312,7 @@ class UndoKept:
             else:
                 self._db.execute("DELETE FROM steps WHERE id=?", oldest)
             self._sweep()
-            size = self._db.execute("SELECT COALESCE(SUM(LENGTH(data)),0) FROM texts").fetchone()[0]
+            size = self._size()
 
     def _sweep(self) -> int:
         assert self._db is not None
@@ -323,7 +356,7 @@ class UndoKept:
             rev["rows"], rev["vault_ids"] = [r for r in rev["rows"] if _is_row(r)], [str(i) for i in rev["vault_ids"]]
         elif e["kind"] in FILES:
             files = self.kernel._files_before(e)
-            if not files or not rev.get("wrote") and e["kind"] != "file_split" or not all(isinstance(d, (bytes, type(None))) for d in files.values()):
+            if not files and not any(map(rev.get, FOLDERS)) or files and not rev.get("wrote") and e["kind"] != "file_split" or not all(isinstance(d, (bytes, type(None))) for d in files.values()):
                 raise ValueError("not a step")
         elif e["kind"] not in PLAIN:
             raise ValueError("not a step")

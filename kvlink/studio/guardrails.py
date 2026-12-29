@@ -50,6 +50,8 @@ from kvlink.studio.old_defaults import RULES_VERSION, agent_writes, without_old_
 from kvlink.studio.runs_later import WHY, hooks_folder, runs_later
 from kvlink.switches import Switches
 
+_ON_ITS_WAY = re.compile(r"\.kvstudio\.\d+\.[0-9a-f]{12}\.tmp$")  # see `StudioKernel._beside`
+
 
 @dataclass(frozen=True)
 class CallerView:
@@ -1147,7 +1149,7 @@ class GuardrailsEngine:
         own = [p for p in merged["locked_paths"] if p not in followed]
         denied = [str(r.get("pattern") or "") for r in (*merged["rules"], *(self._floor.get("rules") or [])) if r.get("mode") == "deny"]
         rules = HiddenNames(self.workspace_root, [*own, *denied]) if followed else None
-        followed = {k: v for k, v in followed.items() if k and rules is not None and rules._by_name(v)}
+        followed = {k: v for k, v in followed.items() if k and rules is not None and (rules._by_name(v) or is_secret_file(v))}  # a name from our own list hides without a rule. Also while that is switched off: it may be switched on again
         merged["locked_paths"] = [*own, *followed]
         for key, value in (("followed", followed), ("shown_paths", list(dict.fromkeys(self._clean_locks(raw.get("shown_paths")))))):
             if value:
@@ -1192,6 +1194,23 @@ class GuardrailsEngine:
             if self.hidden_by_own_rule(was):
                 self._add_followed(plain_path(name), self._first_name(plain_path(was)))
 
+    def named_below(self, name: str) -> list[str]:
+        """The names in the person's rules, without wildcards, that mean this file or folder, or something in it."""
+        with self._lock:
+            return [n for n in self._names_to_follow() if f"{n}/".startswith(f"{name}/")]
+
+    def keep_hidden(self, names: Mapping[str, str]) -> None:
+        """{name that a file gets now: name so far}: the person renames a hidden file in KVDeck. The new name is hidden before the file has it."""
+        with self._lock:
+            for name, was in names.items():
+                self._add_followed(plain_path(name), self._first_name(plain_path(was)))
+
+    def not_kept_hidden(self, names: Iterable[str]) -> None:
+        """There was no such rename, or the person took it back: what has one of these names now is another file."""
+        with self._lock:
+            followed = self._policy.get("followed") or {}
+            self._let_go([n for n in map(plain_path, names) if n in followed])
+
     def _let_go_of_empty_names(self) -> None:
         """A followed file has its first name back. The name that it had meanwhile is free: a new file may get it, and that is
         another one, which must not vanish with the reason that it was the hidden one."""
@@ -1200,7 +1219,10 @@ class GuardrailsEngine:
             return
         self._names_checked = time.monotonic() + 0.05
         ruled = {n for n in self._names_to_follow() if n not in followed}  # the first name has to be hidden by a rule of its own
-        back = [name for name, was in followed.items() if any(f"{was}/".startswith(f"{n}/") for n in ruled) and self._marks.went_back(name, was)]
+        self._let_go([name for name, was in followed.items() if any(f"{was}/".startswith(f"{n}/") for n in ruled) and self._marks.went_back(name, was)])
+
+    def _let_go(self, back: Collection[str]) -> None:
+        followed = self._policy.get("followed") or {}
         if not back:
             return
 
@@ -1735,6 +1757,8 @@ class GuardrailsEngine:
     def is_locked_path(self, rel_posix: str, st: Optional[os.stat_result] = None) -> bool:
         """Return True if `rel_posix` is locked from agent access in human-only Layer 1 Guardrails."""
         norm = rel_posix.replace("\\", "/").lstrip("/")
+        if aside := _ON_ITS_WAY.search(norm):  # KVDeck was killed while it wrote this file, and its text lies beside it
+            return self.is_locked_path(norm[:aside.start()])
         if self._in_our_list(norm):
             return True
         hidden = self._once("hidden", self._hidden_now)

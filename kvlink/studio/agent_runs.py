@@ -127,6 +127,11 @@ def _files_of(step: Mapping[str, Any]) -> dict[str, str]:
     return step["revert"].get("wrote") or {} if step["kind"] in ("file_write", "multi_file_commit") else {}
 
 
+def _not_by_commands(steps: Iterable[Mapping[str, Any]]) -> set[str]:
+    """The files that one of these steps changed otherwise than by a command."""
+    return {f for e in steps for f in {*_files_of(e)}.difference(e["revert"].get("command") or ())}
+
+
 def _as_text(data: Optional[bytes]) -> Optional[str]:
     return None if data is None or b"\0" in data[:4096] else data.decode("utf-8", errors="replace")
 
@@ -471,12 +476,16 @@ class AgentRuns:
     # --- what a command did to the files ---
 
     def note_command(self, command: str, texts: Texts, before: Any, after: Any, began: int, steps: Mapping[str, dict[str, Any]], newer: Collection[str], run: Optional[Run], git: bool,
-                     own: Mapping[str, tuple[Optional[bytes], tuple[int, ...]]] = {}) -> None:
+                     own: Mapping[str, tuple[Optional[bytes], tuple[int, ...]]] = {}, names: Mapping[str, str] = {},
+                     found: Mapping[str, str] = {}) -> None:
         """After a command: what it changed, made and deleted is one step of the undo list.
 
         `began`: when it began (ns). `steps`: files whose change goes with an earlier step, and that step. `newer`: files that belong to the step
         of another command meanwhile. `git`: git keeps something else now than before. `own`: what KVDeck itself wrote meanwhile (the person's saves,
         Undo), the text and `whole` of it. That is what stood there before the command: if it stands there still, the command did nothing to it.
+        `names`: {name now: name before the command} of files that the person renamed meanwhile.
+        `found`: {name before the command: mark of what stood there when KVDeck wrote first}. If the command had changed that already, no step has its
+        text from before the command, and the person finds it in "Kept by Undo".
 
         Undo deletes what is made here and writes over what is changed here. So a file goes into the step only if it is sure that the
         command wrote it. All others are named (`left`): links and what lies behind them, hidden files, files that are older than the
@@ -484,8 +493,8 @@ class AgentRuns:
         And if a text is gone that Undo cannot bring back, whatever commands made may be its only copy, moved or packed. Then all of that stays.
         """
         k, root = self.kernel, self.kernel.workspace_root
-        before, own = self._with_own(before, after, own)
-        text_of = lambda f: texts.get(f) if f not in own else None if own[f][0] is None else (own[f][0], stat.S_IMODE(own[f][1][3]))  # noqa: E731
+        before, own = self._with_own(self._renamed_since(before, names), after, own)
+        text_of = lambda f: texts.get(names.get(f, f)) if f not in own else None if own[f][0] is None else (own[f][0], stat.S_IMODE(own[f][1][3]))  # noqa: E731
         files, wrote, rights, left, made = [], {}, {}, [], {}
         gone, touched, room = False, [], _room()
         numbers: Optional[tuple[dict[tuple[int, ...], str], set[tuple[int, ...]]]] = None  # of the files from before the command: whose it was, and of those that are still there
@@ -559,6 +568,9 @@ class AgentRuns:
         held = {f["path"] for f in files}
         over = {name: kept for name, was in before.whole.items() if name not in held and was != after.whole.get(name) and (kept := text_of(name)) is not None
                 and undo_marks.mark_now(k, name) != undo_marks.mark(kept[0])}
+        lost = {name: kept for name, mark in found.items() if (kept := texts.get(name)) is not None and undo_marks.mark(kept[0]) != mark}
+        left += lost
+        over.update(lost)
         if over:  # no step has these texts, so Undo will not bring them back. The person can
             k.shelf.add(f"Command {' '.join(command.split())[:60]}", over)
         if run is not None:
@@ -566,6 +578,19 @@ class AgentRuns:
                 left.append(IN_GIT)
             run.not_back += [f for f in dict.fromkeys(left) if f not in run.not_back]
             self._name_them(run)
+
+    @staticmethod
+    def _renamed_since(before: Any, names: Mapping[str, str]) -> Any:
+        """The picture from before a command as if these files had had their names of now."""
+        if not names:
+            return before
+        out = copy.copy(before)
+        out.hidden, out.whole, out.other = dict(before.hidden), dict(before.whole), dict(before.other)
+        for d, was in ((out, before), (out.hidden, before.hidden), (out.whole, before.whole), (out.other, before.other)):
+            for old in names.values():
+                d.pop(old, None)
+            d.update({new: was[old] for new, old in names.items() if old in was})
+        return out
 
     def _with_own(self, before: Any, after: Any, own: Mapping[str, tuple[Optional[bytes], tuple[int, ...]]]) -> tuple[Any, dict[str, tuple[Optional[bytes], tuple[int, ...]]]]:
         """The picture from before a command as if KVDeck had written its files just before that, and those of them that count."""
@@ -763,7 +788,8 @@ class AgentRuns:
             files, _ = self._changes(run_id)
             run = self._ended.get(run_id) or self._now.get(run_id)
             left, now = self._left(run_id), self._rights(files)
-            files = {f: row for f, row in files.items() if f not in self._as_before(files, now)}
+            same = self._as_before(files, now)  # looks at every file, so once
+            files = {f: row for f, row in files.items() if f not in same}
         new = [f for f, (was, mark, _) in files.items() if was is None and mark]
         against = list(run.against) if run else []
         if hears is not None:
@@ -774,7 +800,8 @@ class AgentRuns:
             new, files = [f for f in new if f not in out], {f: row for f, row in files.items() if f not in out}
         gone = [f for f, (was, mark, _) in files.items() if was is not None and not mark]
         changed = [f for f, (was, mark, mode) in files.items() if was is not None and mark and (second_try._mark(was) != mark or mode is not None and now.get(f, mode) != mode)]
-        moved = {f: n for f in gone for n in new if second_try._mark(files[f][0]) == files[n][1]}
+        by_text = {files[n][1]: n for n in new}
+        moved = {f: by_text[mark] for f in gone if (mark := second_try._mark(files[f][0])) in by_text}
         new, gone = [f for f in new if f not in moved.values()], [f for f in gone if f not in moved]
         parts = [f"{verb} {_some(names)}" for verb, names in (
             ("changed", changed), ("made", new), ("moved", [f"{a} to {b}" for a, b in moved.items()]), ("deleted", gone)) if names]
@@ -791,9 +818,8 @@ class AgentRuns:
         """Those of these files that a command made and Git ignores."""
         with self.kernel._lock:
             waiting = self._waiting()
-            steps, first = {r: self._steps(r) for r in {*waiting.values()}}, {r: self._changes(r)[0] for r in {*waiting.values()}}
-        made = [f for f in files if (r := waiting.get(f)) and f in first[r] and first[r][f][0] is None  # there was none before agents came
-                and all(f in (e["revert"].get("command") or ()) for e in steps[r] if f in _files_of(e))]
+            besides, first = {r: _not_by_commands(self._steps(r)) for r in {*waiting.values()}}, {r: self._changes(r)[0] for r in {*waiting.values()}}
+        made = [f for f in files if (r := waiting.get(f)) and f in first[r] and first[r][f][0] is None and f not in besides[r]]  # there was none before agents came
         return {f for f, is_out in zip(made, self._not_of_the_project(made)) if is_out}
 
     def beyond_undo(self, run_id: str, left: Optional[Collection[str]] = None) -> list[str]:
@@ -1002,7 +1028,7 @@ class AgentRuns:
     def _closed(self, name: str) -> bool:
         """Whether a file cannot be set back now: a rule forbids it also to the person, or its folder may not be written."""
         try:
-            place = self.kernel.guardrails.check_file_access(name, op="write", actor="human", audit=False)[0]
+            place = self.kernel.guardrails.check_file_access(name, op="write", actor="human", audit=False, own=True)[0]
         except PermissionError:
             return True
         return not os.access(next((p for p in place.parents if p.exists()), place.parent), os.W_OK)

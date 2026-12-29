@@ -364,6 +364,16 @@ export async function createCodeBox(field, { place = () => {}, wrapping = () => 
       view.requestMeasure({ read: () => {}, write: () => { view.scrollDOM.scrollTop = top; } });
       await setLanguage(now);
     },
+    /** Files have other names now: `to(path)` says which. */
+    renamed(to) {
+      const all = [...places];
+      places.clear();
+      for (const [was, place] of all) places.set(to(was), place);
+      if (to(path) === path) return undefined;
+      path = to(path);
+      change({ effects: parts.name.reconfigure(EditorView.contentAttributes.of({ "aria-label": `Text of ${path}` })) });
+      return setLanguage(path);
+    },
     /** Somebody else has written the file that is open: its new text. The cursor stays at its words, and these where they are on the screen. */
     renewed(text) {
       const changes = view.state.changes(changesBetween(cm, field.value, text));

@@ -42,7 +42,7 @@ from kvlink.chimera import (
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.web_server import WebServer
-from kvlink.studio import cloud_chat, definitions, first_place, going_on, loading, old_answers, other_name, second_look, second_try, servers, stopping, talks, terminals, text_search
+from kvlink.studio import by_hand, cloud_chat, definitions, first_place, going_on, loading, old_answers, other_name, second_look, second_try, servers, stopping, talks, terminals, text_search
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -1217,6 +1217,31 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     # HEAD Routes (RFC 9110 metadata-only probes for protected media)
     # ------------------------------------------------------------------
 
+    def _by_hand(self, what: str, body: Mapping[str, Any], view: CallerView) -> None:
+        if view.principal != "human":  # an agent has its own tools, and a question before them
+            self.send_json(403, {"ok": False, "error": "Only the person does this by hand", "code": "HUMAN_PRINCIPAL_REQUIRED"})
+            return
+        k = self.kernel
+        try:
+            if what == "make":
+                done = by_hand.make(k, body.get("path"), folder=body.get("folder") is True)
+            elif what == "rename":
+                done = by_hand.rename(k, body.get("path"), body.get("to"))
+            elif what == "delete":
+                done = by_hand.delete(k, body.get("path"), look=body.get("look") is True, for_good=body.get("for_good") is True)
+            elif what == "replace":
+                done = by_hand.replace(k, body, waits_at=self.connection)
+            else:
+                self.send_json(404, {"ok": False, "error": "Not found"})
+                return
+        except by_hand.No as e:
+            self.send_json(409, {"ok": False, "error": str(e), "code": e.code})
+        except (re.error, KeyError, TypeError, ValueError) as e:
+            self.send_json(400, {"ok": False, "error": f"This cannot be used: {e}", "code": "BAD_REQUEST"})
+        else:
+            if done is not None:
+                self.send_json(200, done)
+
     def _for_agents(self, with_body: bool = False) -> bool:
         """The one address where a pass of an agent counts. Everywhere else it is no pass at all."""
         if self.headers.get(AGENT_PASS) is None or urllib.parse.urlparse(self.path).path != FOR_AGENTS:
@@ -1528,6 +1553,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             include_hashes = not (raw_hashes in ("0", "false", "no") or raw_fast in ("1", "true", "yes"))
             view = self._resolve_caller_view(qs)
             rest: Optional[list[str]] = [] if (qs.get("rest") or [""])[0] == "1" else None  # for a tree of all that lies in the folder
+            empty: Optional[list[str]] = None if rest is None else []
             self.send_json(200, {
                 "root": str(self.kernel.workspace_root),
                 "files": self.kernel.list_files(
@@ -1538,8 +1564,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     include_hashes=include_hashes,
                     include_ignored=False if (qs.get("include_ignored") or [""])[0].strip().lower() in ("0", "false", "no") else None,
                     rest=rest,
+                    empty=empty,
                 ),
-                **({"rest": rest} if rest is not None else {}),
+                **({"rest": rest, "empty": empty} if rest is not None else {}),
             })
             return
 
@@ -1562,7 +1589,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             on = {k: (qs.get(k) or [""])[0] == "1" for k in ("case", "word", "regex")}
             query = (qs.get("q") or [""])[0]
             try:
-                found = text_search.search(self.kernel, view, query=query, where=(qs.get("in") or [""])[0], waits_at=self.connection, **on) if query else {"files": [], "more": False, "looked_at": 0}
+                found = text_search.search(self.kernel, view, query=query, where=(qs.get("in") or [""])[0], put=(qs.get("put") or [""])[0] if (qs.get("replace") or [""])[0] == "1" else None, waits_at=self.connection, **on) if query else {"files": [], "more": False, "looked_at": 0}
             except re.error as e:
                 self.send_json(400, {"ok": False, "error": f"This pattern cannot be used: {e}", "code": "BAD_PATTERN"})
                 return
@@ -3034,6 +3061,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
         self.kernel.deck.wait()
         view = self._resolve_caller_view(qs, body)
+
+        if path.startswith("/api/studio/files/by_hand/"):  # the tree and the search of the code view
+            self._by_hand(path.rsplit("/", 1)[1], body, view)
+            return
 
         if path == "/api/studio/files/defined":
             if view.principal != "human":  # hidden files are looked at too

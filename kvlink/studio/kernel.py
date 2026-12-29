@@ -120,7 +120,7 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
-from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, cut_answers, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, part_ids, renames, second_reader, second_try, stopping, told_of_undo, undo_marks
+from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, by_hand, cut_answers, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, part_ids, renames, second_reader, second_try, stopping, told_of_undo, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
 from kvlink.studio.read_ahead import ReadAhead
 from kvlink.studio.on_card import OnCard
@@ -1025,6 +1025,7 @@ class StudioKernel:
         self.shelf = Shelf(self, self.state_dir / "secrets" / f"kept_by_undo_{ws_sha}.db" if self.auto_persist else None)
         self.shelf.tidy()
         self.undo_stack = self.undo_kept.load()
+        by_hand.after_a_stop(self)
         self.undo_kept.keep(look=True)  # a rule may have come meanwhile
         self.on_card = OnCard(self)
         self.kept = Kept(self)
@@ -4789,7 +4790,7 @@ class StudioKernel:
         finally:
             self._doing.quiet = False
 
-    def _push_undo(self, kind: str, label: str, revert_data: dict[str, Any], files: Optional[Iterable[str]] = None) -> dict[str, Any]:
+    def _push_undo(self, kind: str, label: str, revert_data: dict[str, Any], files: Optional[Iterable[str]] = None, tell: bool = True) -> dict[str, Any]:
         """`files`: those that the label names, for what agents get to see of it. None: the step does not say it. Steps that write files name them themselves."""
         if by := getattr(self._doing, "by", ""):
             label = f"{label} ({by})"
@@ -4817,8 +4818,12 @@ class StudioKernel:
             self.undo_stack = undo_marks.last_steps([*self.undo_stack, ev])
             self._leave_to_others(revert_data.get("command") or ())
             self.undo_kept.keep()
-        self.emit("undo_event", {"event": {k: v for k, v in ev.items() if k != "revert"}})
+        if tell:
+            self._tell_step(ev)
         return ev
+
+    def _tell_step(self, ev: Mapping[str, Any]) -> None:
+        self.emit("undo_event", {"event": {k: v for k, v in ev.items() if k != "revert"}})
 
     def _put_files(
         self, files: Mapping[str, Optional[bytes]], expected: Optional[Mapping[str, Optional[bytes]]] = None,
@@ -4834,7 +4839,7 @@ class StudioKernel:
         """
         with self._lock:
             with self.guardrails.one_look():
-                found = {rel: self.guardrails.check_file_access(rel, op="write", actor="human") for rel in files}
+                found = {rel: self.guardrails.check_file_access(rel, op="write", actor="human", own=True) for rel in files}
             places = {rel: f[0] for rel, f in found.items()}
             was = {rel: second_try._bytes_of(p) for rel, p in places.items()}
             other = [
@@ -4868,7 +4873,7 @@ class StudioKernel:
                         self._put_file(places[rel], was[rel], files[rel], rel, keep is not None)
                     except (OSError, RevisionConflictError):
                         gone.append(rel)
-                self._tell_commands({rel: files[rel] if rel in gone else was[rel] for rel in done})
+                self._tell_commands({rel: files[rel] if rel in gone else was[rel] for rel in done}, was)
                 if gone and keep is not None:
                     raise NotRestored(gone, getattr(e, "strerror", None) or "another program changed a file") from e
                 raise
@@ -4876,16 +4881,22 @@ class StudioKernel:
                 for tmp in ready.values():
                     with contextlib.suppress(OSError):
                         tmp.unlink(missing_ok=True)
-            self._tell_commands({rel: files[rel] for rel in done})
+            self._tell_commands({rel: files[rel] for rel in done}, was)
             for rel in done:
                 self._file_revisions[rel] = self._file_revisions.get(rel, 1) + 1
         return was
 
-    def _tell_commands(self, files: Mapping[str, Optional[bytes]]) -> None:
-        """KVDeck has just written these texts. For a command that runs now they are what stood there before it."""
+    def _tell_commands(self, files: Mapping[str, Optional[bytes]], was: Mapping[str, Optional[bytes]]) -> None:
+        """KVDeck has just written these texts. For a command that runs now they are what stood there before it. `was`: what KVDeck found there."""
         with self._lock:
             for one in list(self._commands):
-                one.files.update({rel: (data, () if data is None else self._whole(rel)) for rel, data in files.items()})
+                one.wrote({rel: (data, () if data is None else self._whole(rel)) for rel, data in files.items()}, {rel: was[rel] for rel in files if rel in was})
+
+    def _tell_renamed(self, names: Mapping[str, str]) -> None:
+        """KVDeck has just given these files other names, {old: new}, whatever stands in them."""
+        with self._lock:
+            for one in list(self._commands):
+                one.renamed(names)
 
     def _whole(self, rel: str) -> tuple[int, ...]:
         try:
@@ -5030,7 +5041,7 @@ class StudioKernel:
             rev, before = e["revert"], self._files_before(e)
             own, wrote = list(before), rev.get("wrote") or {}
             going = {rel for rel, data in before.items() if data is None}
-            later = [rel for rel, mark in wrote.items() if undo_marks.mark_now(self, rel, going) != mark]
+            later = [rel for rel, mark in wrote.items() if undo_marks.mark_now(self, rel, going) != mark] + by_hand.in_the_way(self, e)[0]
             command = rev.get("command") or ()
             later += undo_marks.only_copies(old, {rel: mark for rel, mark in wrote.items() if rel not in later}, command, going & set(command))
             if later or blocked & set(own):
@@ -5104,6 +5115,8 @@ class StudioKernel:
         what = "changed" if now else "deleted or renamed"
         it = "it as it is" if len(files) == 1 else f"it and {len(files) - 1} more as they are"
         then = "" if one else " Press Undo again for the step before." if self._next_undo(None)[0] else " There is no other step to undo."
+        if len(steps) == 1 and (said := by_hand.in_the_way(self, steps[0])[1]):
+            return {"ok": False, "code": "CHANGED_SINCE", "error": said + then}
         why = f"was {what} after this step"
         if any((e["revert"].get("wrote") or {}).get(files[0]) in (now or None, undo_marks.STAYS) for e in steps):
             why = "may be the only copy of a text that is gone"
@@ -5112,7 +5125,7 @@ class StudioKernel:
     def last_step_in(self, rel_path: str) -> Optional[dict[str, Any]]:
         """What Undo in an editor would take back: the last step that changed the text of this file. None: there is none, or the
         file itself was made then."""
-        rel = self.guardrails.check_file_access(rel_path, op="read", actor="human")[1]
+        rel = self.guardrails.check_file_access(rel_path, op="read", actor="human", own=True)[1]
         with self._lock:
             for e in reversed(self.undo_stack):
                 files = {} if e["reverted"] else self._files_before(e)
@@ -5175,7 +5188,7 @@ class StudioKernel:
         marks = rev.get("wrote") or {rel: second_try._mark(unknown.get(rel, data)) for rel, data in before.items()}
         back = self._way_back(target, before) if getattr(self._doing, "by", "") else None  # an agent does it, so the person can undo that too
         try:
-            self._undo_step(target, before, marks)
+            said = self._undo_step(target, before, marks)
         except RevisionConflictError as e:  # in this very moment
             return self._undo_left_out([target], [e.path], bool(event_id))
         except NotKept as e:
@@ -5186,6 +5199,8 @@ class StudioKernel:
             return {"ok": False, "code": "NOT_POSSIBLE", "error": f"A file could not be written ({e.strerror}). Nothing was taken back."}
         except NotImplementedError:
             return {"ok": False, "error": f"Undo not supported for event kind '{kind}'"}
+        finally:
+            rev.pop("begun", None)
         with self.graph.many_files():
             for rel in [rel for rel, data in before.items() if data is None and kind != "file_split"]:
                 with contextlib.suppress(OSError, AccessDeniedByGuardrail):
@@ -5196,6 +5211,9 @@ class StudioKernel:
             next(e for e in self.undo_stack if e["id"] == target["id"])["reverted"] = True
             if target.get("run") and not getattr(self._doing, "by", ""):  # the person did it
                 self.agent_runs.told.back(target["run"], before.keys())
+            again = rev.pop("again", None)
+            if back is not None and again:
+                back[1].update(again)
             for e in self.undo_stack:
                 if e["id"] == rev.get("undid"):  # the Undo of an agent is taken back: the step stands again
                     e["reverted"] = False
@@ -5209,6 +5227,7 @@ class StudioKernel:
         self.record.undone(target, before)
         self.emit("state_sync", {"reason": f"undo:{kind}", "event_id": target["id"]})
         more = ". The next Undo brings back what stood there" if unknown else f". Not loaded: {', '.join(map(shown_name, missed))}" if missed else ""
+        more += f". {said}" if said else ""
         if target.get("left"):
             more += f". Not taken back: {agent_runs._some(target['left'])}"
         if forgotten := self.elsewhere.once(forgotten):
@@ -5221,13 +5240,17 @@ class StudioKernel:
             now = {rel: second_try._on_disk(self, rel) for rel in before}
             return "multi_file_commit", {"files": [{"path": rel, "previous_bytes": data} for rel, data in now.items()],
                                          "wrote": {rel: second_try._mark(data) for rel, data in before.items()}, "rights": self.agent_runs._rights(before)}
+        if target["kind"] == "file_move":
+            return "file_move", {"from": target["revert"]["to"], "to": target["revert"]["from"]}  # and what `by_hand.name_back` found
         if target["kind"] in ("kv_mount", "kv_evict", "kv_reorder", "headroom_promote"):
             return "kv_mount", self._bricks_snapshot()
         return None
 
-    def _undo_step(self, target: Mapping[str, Any], before: Mapping[str, Optional[bytes]], marks: Mapping[str, str]) -> None:
-        """Take this step back. `before`: its files as they were, `marks`: what must stand there now (see `_put_files`)."""
+    def _undo_step(self, target: Mapping[str, Any], before: Mapping[str, Optional[bytes]], marks: Mapping[str, str]) -> Optional[str]:
+        """Take this step back. `before`: its files as they were, `marks`: what must stand there now (see `_put_files`). Returns what else there is to say."""
         rev, kind = target["revert"], target["kind"]
+        if rev.get("hand"):  # if KVDeck is ended in the middle, the next start knows it
+            self.undo_kept.begun(next(e for e in self.undo_stack if e["id"] == target["id"]), "back")
 
         def keep(was: Mapping[str, Optional[bytes]], put: Mapping[str, Optional[bytes]]) -> None:
             self.agent_runs.stays_hidden(put, rev.get("moved") or {})
@@ -5289,8 +5312,11 @@ class StudioKernel:
             with self._lock:
                 self.pinned_libraries = copy.deepcopy(rev.get("pinned_libraries") or [])
             self._save_persisted_pinned_libraries()
+        elif kind == "file_move":
+            return by_hand.name_back(self, target)
         elif kind == "multi_file_commit":
             self._put_files(before, marks=marks, keep=keep)
+            by_hand.folders_back(self, rev)
             self.agent_runs._set_rights(rev.get("rights") or {})
             self._show_files(before)
         elif kind == "file_split":
@@ -6621,13 +6647,14 @@ class StudioKernel:
         include_hashes: bool = True,
         include_ignored: Optional[bool] = None,
         rest: Optional[list[str]] = None,
+        empty: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]:
         """The text files. `rest` gets, for the person, the names of what else lies there: pictures and other files that are no text, what Git
-        ignores, and with a "/" behind them the folders that are not looked into. `include_ignored`: also what Git ignores. Not said: for a model the
+        ignores, and with a "/" behind them the folders that are not looked into. `empty`: the folders with nothing in them. `include_ignored`: also what Git ignores. Not said: for a model the
         switch `hide_git_ignored` decides, for everybody else there is everything."""
         eff_view = self.resolve_view(view, actor=actor)
         if eff_view.principal != "human":
-            rest = None
+            rest = empty = None
         if eff_view.principal == "agent":
             ignored = self.left_out_for_models(prefix) if include_ignored is not False else self._git_ignored_paths()
         else:
@@ -6643,6 +6670,8 @@ class StudioKernel:
         source = git_source.source_in_built(str(self.workspace_root))
         for root, dirs, files in os.walk(self.workspace_root):
             kept_dirs: list[str] = []
+            if empty is not None and not dirs and not files and (name := self.guardrails.name_in_project(root)) not in (None, "."):
+                empty.append(name)
             for d in sorted(dirs):
                 dp = Path(root) / d
                 if d in SKIP_DIRS and d not in BUILT:
@@ -6823,23 +6852,28 @@ class StudioKernel:
         moved = []
         with self._lock:
             for old, new in self.graph.renamed_to(there, look, texts, taken).items():
-                had_cuts = self._cut_path(old) in self._cuts.paths()
-                taken_out = [b for b in self.vault_bricks.values() if b.get("file") == old]
-                if old not in self._away:
-                    self._take_over(old, None)
-                eid = self.graph.move_file(old, new)
-                if eid is None:
-                    continue
-                moved.append({"id": eid, "from": old, "to": new})
-                self._move_comments(old, new)
-                self._file_revisions[new] = self._file_revisions.pop(old, 1) + 1
-                if not had_cuts or self._cuts.touches(self._cut_path(new)):  # else what was cut out would be loaded again
-                    self._move_bricks(old, new, taken_out)
+                if (eid := self._goes_along(old, new)) is not None:
+                    moved.append({"id": eid, "from": old, "to": new})
         if moved:
             self.record.renamed(moved)
             self.agent_runs._keep(look=True)  # a rule can hide the file under its new name
             self.emit("state_sync", {"reason": "files_renamed", "paths": [m["to"] for m in moved], "renamed": moved, "bus_revision": self.bus_revision})
         return {m["from"]: m["to"] for m in moved}
+
+    def _goes_along(self, old: str, new: str) -> Optional[str]:
+        """What Studio keeps for the file `old` belongs to `new` from now on. Returns its number in the graph. Under the kernel's lock."""
+        had_cuts = self._cut_path(old) in self._cuts.paths()
+        taken_out = [b for b in self.vault_bricks.values() if b.get("file") == old]
+        if old not in self._away:
+            self._take_over(old, None)
+        eid = self.graph.move_file(old, new)
+        if eid is None:
+            return None
+        self._move_comments(old, new)
+        self._file_revisions[new] = self._file_revisions.pop(old, 1) + 1
+        if not had_cuts or self._cuts.touches(self._cut_path(new)):  # else what was cut out would be loaded again
+            self._move_bricks(old, new, taken_out)
+        return eid
 
     def _move_bricks(self, old: str, new: str, taken_out: Sequence[dict[str, Any]]) -> None:
         """The bricks of a renamed file keep their numbers and places. They are made again, since a brick names its file."""
@@ -7044,20 +7078,19 @@ class StudioKernel:
             if before_write is not None:
                 before_write(rel_posix, prev_bytes, new_bytes)
             self._put_file(resolved, new_bytes, prev_bytes, rel_posix)
-            self._tell_commands({rel_posix: new_bytes})
+            self._tell_commands({rel_posix: new_bytes}, {rel_posix: prev_bytes})
             new_rev = cur_rev + 1
             self._file_revisions[rel_posix] = new_rev
             if not defer_brick_refresh:
                 self.bus_revision += 1
-
-        self._push_undo(
-            "file_write",
-            f"Saved {rel_posix}",
-            {
-                "path": rel_posix, "previous_bytes": prev_bytes, "wrote": {rel_posix: second_try._mark(new_bytes)},
-                "in_a_run": before_write is not None, "agent": actor == "agent",
-            },
-        )
+            self._push_undo(  # still under the lock: a rename in this moment has to know the step
+                "file_write",
+                f"Saved {rel_posix}",
+                {
+                    "path": rel_posix, "previous_bytes": prev_bytes, "wrote": {rel_posix: second_try._mark(new_bytes)},
+                    "in_a_run": before_write is not None, "agent": actor == "agent",
+                },
+            )
 
         new_hash = _content_hash(content)
         if actor == "agent":
@@ -7074,6 +7107,12 @@ class StudioKernel:
                 entity_id=ent["id"],
                 preserve_slot=preserve_slot,
             )
+            unload: list[str] = []
+            with self._lock:
+                if brick and not os.path.lexists(resolved):  # the person has renamed or deleted it in this moment
+                    unload, brick = self._unload([str(brick["id"])]), None
+                    self._index_file(rel_posix, "")
+            self._unloaded(unload)
             # Evict old brick revision from GPU if currently active (safe even if an in-flight decode holds a pinned checkpoint!)
             if brick:
                 with self._lock:
@@ -10847,6 +10886,28 @@ class StudioKernel:
         self.graph.set_entity_pinned(brick_id, pinned=pinned)
         self.emit("state_sync", {"reason": "kv_pin", "brick_id": brick_id, "pinned": pinned})
         return {"ok": True, "brick_id": brick_id, "pinned": pinned}
+
+    def _unload(self, ids: Collection[str]) -> list[str]:
+        """These bricks are in no list any more, so no question gets them, and none is kept for later. The model server hears it from `_unloaded`,
+        which can take seconds. Under the lock."""
+        if ids:
+            self.active_bricks = [b for b in self.active_bricks if str(b["id"]) not in ids]
+            for i in ids:
+                self._stay.discard(i)
+                for known in (self._active_helios_ids, self._active_brick_keys, self.brick_page_map, self.vault_bricks):
+                    known.pop(i, None)
+            self._ensure_t0_anchor_if_needed()
+            self._update_active_lens_membership()
+            self.bus_revision += 1
+        return list(ids)
+
+    def _unloaded(self, ids: Collection[str]) -> None:
+        """Not under the lock."""
+        for i in ids:
+            with contextlib.suppress(Exception):  # it lets go of it later, as it is in no list
+                self.adapter.evict_brick(i)
+        if ids:
+            self._save_persisted_vault()
 
     def _park(self, brick: Mapping[str, Any]) -> dict[str, Any]:
         """Leave a taken-out brick on the model server, joined to nothing, until somebody needs the room (see kept.py)."""

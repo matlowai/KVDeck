@@ -15,7 +15,7 @@ import unicodedata
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional
 
 from kvlink.shown_name import shown_name
-from kvlink.studio import agent_runs, agent_shell, cloud_chat, line_ends, old_answers, pilot_actions, stopping, take_back, undo_marks
+from kvlink.studio import agent_runs, agent_shell, by_hand, cloud_chat, line_ends, old_answers, pilot_actions, stopping, take_back, undo_marks
 from kvlink.studio.cloud_models import redact_secrets
 from kvlink.studio.coding_tools import CodingToolbox, _sha256_text
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, is_no_file
@@ -177,7 +177,7 @@ class Work:
         k, rev = self.k, e["revert"]
         if e["kind"] == "kv_excise":
             return "It gives models back a text that was cut out for them."
-        for name in {str(rev[key]) for key in ("path", "part1_path", "part2_path") if rev.get(key)} | set(k._files_before(e)):
+        for name in {str(rev[key]) for key in ("path", "part1_path", "part2_path") if rev.get(key)} | set(k._files_before(e)) | (by_hand.names_back(k, e) if e["kind"] == "file_move" else set()):
             try:
                 k.guardrails.check_file_access(name, op="write", actor="agent", audit=False)
             except AccessDeniedByGuardrail as no:
@@ -814,7 +814,7 @@ class Work:
 
     def _files_of_step(self, e: Mapping[str, Any]) -> set[str]:
         """The files that a step wrote, also if their old texts are gone."""
-        return {*self.k._files_before(e), *(e.get("left") or () if e.get("lost") else ())}
+        return {*self.k._files_before(e), *(e.get("left") or () if e.get("lost") else ()), *(by_hand.names_in(e) if e["kind"] == "file_move" else ())}
 
     def _names_for(self, agent: Party, files: Collection[str]) -> str:
         """Names of files for an agent. Of those that it may not see, or that are gone, only how many."""

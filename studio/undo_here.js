@@ -186,6 +186,13 @@ export function mountUndo({ textarea, undoButton, redoButton, file, settled, las
       show();
     },
 
+    /** Files have other names now: `to(path)` says which. */
+    renamed(to) {
+      const all = [...histories];
+      histories.clear();
+      for (const [path, h] of all) histories.set(to(path), h);
+    },
+
     /** `from`: the name that the file had before this save. */
     saved(f, from) {
       const h = histories.get(from);

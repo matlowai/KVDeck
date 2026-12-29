@@ -1384,6 +1384,7 @@ class CodingToolbox:
         own = {f: w for f, w in before.writes.files.items() if w is not None}  # of KVDeck: the command may have changed it once more after that
         # What stands there as the person saved it, or as Undo left it, is not the command's. `changed_elsewhere` tells the model before its next request
         theirs = {f for f, (data, _) in own.items() if undo_marks.mark_now(self.kernel, f) == undo_marks.mark(data)}
+        theirs |= {now for now, was in before.writes.names.items() if was in before.snap and before.snap[was] == after.get(now)}  # the person gave it this name
         with self.kernel.graph.many_files():  # after a merge the graph is written once, not once for each file
             rescan = self._sync_external_mutations(before.snap, after, before.loaded, by, theirs)
         if before.meanwhile:
@@ -1396,7 +1397,7 @@ class CodingToolbox:
         newer = self.kernel.saved_since(before.saved).union(before.writes.files)
         steps = {f: e for f, e in before.steps.items() if f not in newer and (self.run is None or e.get("run") == self.run.id)}
         self.kernel.agent_runs.note_command(
-            command, self._texts, before.snap, after, before.began, steps, newer - own.keys(), self.run, before.git is not False and before.git != git_state(self.workspace_root), own)
+            command, self._texts, before.snap, after, before.began, steps, newer - own.keys(), self.run, before.git is not False and before.git != git_state(self.workspace_root), own, before.writes.names, before.writes.found)
         told = [in_stash]
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):  # Git is slow or broken: what the command itself said counts more
             changed = {f for f in {*before.snap, *after} - theirs if before.snap.get(f) != after.get(f)}  # also pictures: `rescan` has only files with text

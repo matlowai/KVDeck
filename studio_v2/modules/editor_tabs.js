@@ -138,6 +138,17 @@ export function createEditorTabs({ host, show, leave, moved = () => {}, store = 
       }
       add({ key: path, path, passing: !wanted.delete(path) && !unsaved.includes(path) });
     },
+    /** Files have other names now: `to(path)` says which. The tabs stay where they are, and so does the one in front. */
+    renamed(to) {
+      const key = (k) => (find(k)?.path ? to(k) : k);
+      [active, used] = [key(active), used.map(key)];
+      tabs = tabs.filter((t) => !(t.path && to(t.path) === t.path && tabs.some((o) => o !== t && o.path && to(o.path) === t.path && to(o.path) !== o.path))); // of a file that had the name before
+      for (const t of tabs) if (t.path) t.key = t.path = to(t.path);
+      remember();
+      render();
+    },
+    /** The open files. */
+    paths: () => tabs.filter((t) => t.path).map((t) => t.path),
     view: (id, label) => add({ key: view(id), view: id, label }),
     unsaved(paths) {
       unsaved = paths;

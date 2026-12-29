@@ -32,16 +32,18 @@ export function workspaceFileOptionsHtml(files, status = "ready") {
 
 const mark = (cls, words, text = "") => `<span class="${cls}" role="img" aria-label="${escapeHtml(words)}" title="${escapeHtml(words)}">${escapeHtml(text)}</span>`;
 
+const more = (path) => `<button type="button" class="ws-file-load ws-file-more" tabindex="-1" data-ws-more title="Rename, delete, new file" aria-label="What to do with ${path}">⋯</button>`;
+
 /** One row. `is`: {active, focused, unsaved, changed, tier} of a file, {loaded, unsaved, changed} counts of a folder. */
 export function rowHtml(row, i, is = {}) {
   const path = escapeHtml(row.path);
   const indent = `style="--depth:${row.depth}"`;
   if (row.kind === "why") return `<div class="ws-file-why" ${indent}>${escapeHtml(row.text)}</div>`;
-  const common = `id="ws-row-${i}" role="treeitem" aria-level="${row.depth + 1}" ${indent}`;
+  const common = `id="ws-row-${i}" role="treeitem" draggable="true" aria-level="${row.depth + 1}" ${indent}`;
   if (row.kind === "folder") {
     const loaded = is.loaded ? mark("ws-file-count", `${is.loaded} of ${row.count} files are in the model's memory`, is.loaded) : "";
     return `<div class="ws-file-item is-folder${is.focused ? " is-focused" : ""}${row.unread ? " is-quiet" : ""}" ${common} aria-expanded="${row.open}" data-ws-folder="${path}" title="${row.unread ? `${path}: left out of searches, and no model gets it by itself` : path}"><span class="ws-file-arrow">›</span><span class="ws-file-name">${escapeHtml(row.name)}</span>${
-      is.unsaved && !row.open ? mark("ws-file-dot is-unsaved", "Not saved yet") : ""}${is.changed && !row.open ? mark("ws-file-new", "Changed files in it", "•") : ""}${loaded}</div>`;
+      is.unsaved && !row.open ? mark("ws-file-dot is-unsaved", "Not saved yet") : ""}${is.changed && !row.open ? mark("ws-file-new", "Changed files in it", "•") : ""}${loaded}${more(path)}</div>`;
   }
   const signs = [
     row.hidden ? `<span class="ws-file-hidden" title="${escapeHtml(row.hidden)}">hidden</span>` : "",
@@ -51,18 +53,20 @@ export function rowHtml(row, i, is = {}) {
   const load = row.quiet || row.hidden ? "" : is.tier
     ? `<button type="button" class="ws-file-load is-loaded" tabindex="-1" data-ws-unload="${path}" title="The model has this file in its memory${is.tier === "Mounted" ? "" : ` (${escapeHtml(is.tier)})`}. Press to take it out." aria-label="Take ${path} out of the model's memory"><span class="ws-file-dot" data-kv-tier="${escapeHtml(is.tier)}"></span></button>`
     : `<button type="button" class="ws-file-load" tabindex="-1" data-ws-load="${path}" title="Load into the model's memory" aria-label="Load ${path} into the model's memory">+</button>`;
-  return `<div class="ws-file-item${is.active ? " is-active" : ""}${is.focused ? " is-focused" : ""}${row.quiet ? " is-quiet" : ""}" ${common} aria-selected="${Boolean(is.active)}" data-ws-open-file="${path}" title="${path}"><span class="ws-file-name">${escapeHtml(row.name)}</span>${signs}${load}</div>`;
+  return `<div class="ws-file-item${is.active ? " is-active" : ""}${is.focused ? " is-focused" : ""}${row.quiet ? " is-quiet" : ""}" ${common} aria-selected="${Boolean(is.active)}" data-ws-open-file="${path}" title="${path}"><span class="ws-file-name">${escapeHtml(row.name)}</span>${signs}${more(path)}${load}</div>`;
 }
 
 /**
  * @param onOpenFile  (path, {stay}): show it. `stay`: the keys stay in the tree
  * @param onKeep      (path): it was pressed twice, so it is more than a look
  * @param onLoad      (path, on): into the model's memory, or out of it
+ * @param hand        what the person does to files (files_by_hand.js)
  */
-export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLoad = async () => {}, store = globalThis.localStorage } = {}) {
+export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLoad = async () => {}, hand = null, store = globalThis.localStorage } = {}) {
   const $ = (id) => document.getElementById(id);
   let files = [];
   let rest = [];
+  let empty = [];
   let inside = new Map(); // folders that are not looked into, and what is in them, as far as the person opened them
   let tree = buildTree();
   let status = "loading";
@@ -93,7 +97,7 @@ export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLo
 
   function count() {
     const there = new Set(files.map((f) => f.path));
-    tree = buildTree([...unsaved.filter((p) => !there.has(p)).map((path) => ({ path })), ...files], rest, inside);
+    tree = buildTree([...unsaved.filter((p) => !there.has(p)).map((path) => ({ path })), ...files], rest, inside, empty);
     counts.loaded = countAbove(files.filter(tierOf).map((f) => f.path));
     counts.unsaved = countAbove(unsaved);
     counts.changed = countAbove(changed.keys());
@@ -156,18 +160,23 @@ export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLo
     render();
   }
 
-  /** This file is the one in the editor: its folders open, and its row comes into sight. */
-  function show(path) {
-    if (!path) return;
-    active = path;
+  /** The folders above it open, and its row comes into sight. */
+  function reveal(path) {
     if (!filter && open) {
       const missing = above(path).filter((f) => !open.has(f));
       missing.forEach((f) => open.add(f));
       if (missing.length) remember();
     }
     render();
-    const at = rows.findIndex((r) => r.path === path && r.kind === "file");
+    const at = rows.findIndex((r) => r.path === path && r.kind !== "why");
     if (at >= 0 && $("workspace-files-list")?.clientHeight) goTo(at);
+  }
+
+  /** This file is the one in the editor. */
+  function show(path) {
+    if (!path) return;
+    active = path;
+    reveal(path);
   }
 
   async function sync(showForIde) {
@@ -189,12 +198,13 @@ export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLo
       const res = await api.listFiles("", { rest: true });
       files = Array.isArray(res?.files) ? res.files : [];
       rest = Array.isArray(res?.rest) ? res.rest : [];
+      empty = Array.isArray(res?.empty) ? res.empty : [];
       if (project !== (res?.root || "")) [project, open, inside] = [res?.root || "", null, new Map()];
       open ??= recall();
       for (const name of rest) if (name.endsWith("/") && open?.has(name.slice(0, -1)) && !inside.has(name.slice(0, -1))) lookInto(name.slice(0, -1));
       status = "ready";
     } catch {
-      [files, rest, status] = [[], [], "error"];
+      [files, rest, empty, status] = [[], [], [], "error"];
     }
     count();
     render();
@@ -208,10 +218,65 @@ export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLo
     onOpenFile?.(row.path, { stay });
   }
 
+  /** The menu for this row, beside it: for the keyboard and the button on it. */
+  function menuAt(i, by = null) {
+    const at = (by || document.getElementById(`ws-row-${i}`) || $("workspace-files-list")).getBoundingClientRect();
+    hand?.openMenu(rows[i]?.kind === "why" ? null : rows[i], { x: by ? at.left : at.left + 24, y: at.bottom }, $("workspace-files-list"));
+  }
+
+  /** Dragging a row onto a folder, or onto a file in it. */
+  function wireDrag(list) {
+    let row = null;
+    let over = null;
+    const target = (ev) => {
+      const el = ev.target.closest?.(".ws-file-item");
+      const to = el ? rows[Number(el.id.slice(7))] : null;
+      return { el, folder: !to ? "" : to.kind === "folder" ? to.path : to.path.split("/").slice(0, -1).join("/") };
+    };
+    const light = (el) => {
+      over?.classList.remove("is-over");
+      over = el;
+      el?.classList.add("is-over");
+    };
+    list.addEventListener("dragstart", (ev) => {
+      row = rows[Number(ev.target.closest?.(".ws-file-item")?.id.slice(7))] || null;
+      ev.dataTransfer.setData("application/x-kvdeck-file", "1"); // Firefox drags nothing without a word. No other place takes this one
+      ev.dataTransfer.effectAllowed = "move";
+    });
+    list.addEventListener("dragover", (ev) => {
+      if (!row) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = "move";
+      const { el } = target(ev);
+      if (el !== over) light(el);
+    });
+    list.addEventListener("dragleave", (ev) => { if (!list.contains(ev.relatedTarget)) light(null); });
+    list.addEventListener("drop", (ev) => {
+      if (!row) return;
+      ev.preventDefault();
+      const dragged = row;
+      row = null;
+      light(null);
+      hand?.move(dragged, target(ev).folder);
+    });
+    list.addEventListener("dragend", () => { row = null; light(null); });
+  }
+
   let typed = { text: "", at: 0 };
   function onKey(ev) {
-    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const row = rows[focus];
+    const own = row && row.kind !== "why" ? row : null;
+    const act = !hand ? null
+      : (ev.ctrlKey || ev.metaKey) && !ev.shiftKey && ev.key.toLowerCase() === "z" ? () => hand.back()
+        : ev.key === "ContextMenu" || ev.shiftKey && ev.key === "F10" ? () => menuAt(focus)
+          : own && ev.key === "F2" ? () => hand.rename(own)
+            : own && (ev.key === "Delete" || ev.metaKey && ev.key === "Backspace") ? () => hand.remove(own) : null;
+    if (act) {
+      ev.preventDefault();
+      ev.stopPropagation?.();
+      return void act();
+    }
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const folder = row?.kind === "folder";
     if (ev.key === "ArrowDown") goTo(focus + 1);
     else if (ev.key === "ArrowUp") goTo(focus - 1);
@@ -249,6 +314,27 @@ export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLo
       if (ev.key === "Enter") press(rows.find((r) => r.kind === "file"));
       if (ev.key === "Escape" && filter) { ev.preventDefault(); ev.target.value = filter = ""; active ? show(active) : render(); }
     });
+    const folderNow = () => { // beside the file that is chosen in the tree, as in VS Code
+      const row = rows[focus];
+      return !row || !$("workspace-files-list")?.contains(document.activeElement) && row.path !== active ? "" : row.kind === "folder" ? row.path : row.path.split("/").slice(0, -1).join("/");
+    };
+    let folder = "";
+    for (const [id, isFolder] of [["btn-files-new", false], ["btn-folders-new", true]]) {
+      $(id)?.addEventListener("mousedown", () => { folder = folderNow(); }); // the press takes the keys away from the tree
+      $(id)?.addEventListener("click", () => { hand?.make(folder, isFolder); folder = ""; });
+    }
+    if (list && hand) wireDrag(list);
+    list?.addEventListener("contextmenu", (ev) => {
+      if (!hand) return;
+      ev.preventDefault();
+      const el = ev.target.closest(".ws-file-item");
+      if (el) {
+        focus = Number(el.id.slice(7));
+        draw();
+      }
+      hand.openMenu(el ? rows[focus] : null, { x: ev.clientX, y: ev.clientY }, list);
+    });
+    for (const does of ["wheel", "touchmove"]) list?.addEventListener(does, () => hand?.closeMenu(), { passive: true }); // not "scroll": a list that still rolls out sends it after the tap
     $("btn-files-open-all")?.addEventListener("click", () => everyFolder(true));
     $("btn-files-close-all")?.addEventListener("click", () => everyFolder(false));
     list?.addEventListener("scroll", draw);
@@ -267,12 +353,29 @@ export function createWorkspaceFilesDrawer({ onOpenFile, onKeep = () => {}, onLo
       const el = ev.target.closest(".ws-file-item");
       if (!el) return;
       focus = Number(el.id.slice(7));
+      const dots = ev.target.closest("[data-ws-more]");
+      if (dots) {
+        ev.stopPropagation();
+        return menuAt(focus, dots);
+      }
       await press(rows[focus]);
     });
   }
 
   return {
-    sync, load, wire, render, show,
+    sync, load, wire, render, show, reveal,
+    /** Files have other names now: `to(path)` says which. */
+    renamed(to) {
+      active = to(active);
+      if (!open) return;
+      open = new Set([...open].map(to));
+      remember();
+    },
+    /** Read again what is in the folders that the person opened although nobody looks into them. */
+    async again() {
+      await load();
+      await Promise.all([...inside.keys()].map(lookInto));
+    },
     project: () => project,
     /** All files that can be opened, also those that are no text by their ending. */
     paths: () => [...files.map((f) => f.path), ...rest.filter((r) => !r.endsWith("/"))],

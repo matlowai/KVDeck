@@ -756,7 +756,8 @@ export async function mount(sdk, container, ctx) {
       }
       box?.opened(data.path);
       box?.setHidden(data.hidden_lines);
-      if (!stays) {
+      if (!stays || data.gone || left.wasGone) { // the line about it says something else then
+        left && (left.wasGone = Boolean(data.gone));
         saveConflict.close();
         saveConflict.showKept();
       }
@@ -2939,6 +2940,16 @@ export async function mount(sdk, container, ctx) {
       if (currentFile?.path !== path) await openFile(path);
       await saveCurrentFile();
       done(!saveConflict.paths().includes(path));
+    }),
+    sdk.ui.onLocal("saves_settled", (wait) => wait.push(saving)),
+    sdk.ui.onLocal("files_renamed", ({ to }) => {
+      const path = currentFile && to(currentFile.path); // a file with unsaved text gets its new name in the next line already
+      saveConflict.renamed(to);
+      undoHere.renamed(to);
+      box?.renamed(to);
+      if (currentFile) currentFile.path = path;
+      statusLeft.textContent = "";
+      updateEditorHeader(sdk.getState());
     }),
     sdk.ui.onLocal("files_changed", async () => {
       await saving;

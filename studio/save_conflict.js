@@ -105,6 +105,13 @@ export function mountSaveConflict({ host, textarea, open, save, file, changed })
     typedIn,
     paths: () => [...kept.keys()],
 
+    /** Files have other names now: `to(path)` says which. What was typed in them goes along. */
+    renamed: (to) => update(() => {
+      const all = [...kept.values()];
+      kept.clear();
+      for (const f of all) kept.set(f.path = to(f.path), f);
+    }),
+
     /** The person does not want the unsaved text of this file any more. */
     drop: (path) => update(() => kept.delete(path)),
 

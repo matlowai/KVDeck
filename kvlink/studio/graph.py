@@ -1204,19 +1204,18 @@ class StudioGraph:
     def move_file(self, old: str, new: str) -> Optional[str]:
         """The file `old` is `new` from now on. Its id stays, and with it links, order and load lists. Returns the id."""
         with self._lock:
-            ent = next((e for e in self.entities.values() if e.kind == "file" and e.uri == f"file://{old}"), None)
-            if ent is None or any(e.uri == f"file://{new}" for e in self.entities.values()):
+            mine = list(self.entities.at(f"file://{old}"))  # the file, and parts of it
+            ent = next((e for e in mine if e.kind == "file"), None)
+            if ent is None or self.entities.at(f"file://{new}"):
                 return None
-            for e in self.entities.values():
-                if e.uri == f"file://{old}":  # the file, and parts of it
-                    e.uri = f"file://{new}"
-                    if e.title.startswith(Path(old).name):
-                        e.title = Path(new).name + e.title[len(Path(old).name) :]
+            for e in mine:
+                e.uri = f"file://{new}"
+                if e.title.startswith(Path(old).name):
+                    e.title = Path(new).name + e.title[len(Path(old).name) :]
             ent.also = [*(p for p in ent.also if p not in (old, new)), old]
             ent.meta.update(path=new, ext=Path(new).suffix.lower())
-            for e in self.entities.values():
-                if e.uri == f"file://{new}":
-                    self.entities.touch(e.id)
+            for e in mine:
+                self.entities.touch(e.id)
             self._sync_derived_file_edges_locked()
             if self.auto_persist:
                 self.save_graph()

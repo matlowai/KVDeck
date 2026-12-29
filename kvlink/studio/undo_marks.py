@@ -96,6 +96,25 @@ class Meanwhile:
 
     def __init__(self) -> None:
         self.files: dict[str, Optional[tuple[Optional[bytes], tuple[int, ...]]]] = {}
+        self.found: dict[str, str] = {}  # name when the command began -> mark of what KVDeck found there when it wrote the first time
+        self.names: dict[str, str] = {}  # name now -> name when the command began, of files that KVDeck renamed and did not write
+
+    def wrote(self, files: Mapping[str, Optional[tuple[Optional[bytes], tuple[int, ...]]]], was: Mapping[str, Optional[bytes]]) -> None:
+        lives = {*self.names.values()}  # a file that has another name now: what is written under its old name is a new one
+        for name, data in was.items():
+            if self.names.get(name, name) not in self.found and (name in self.names or name not in lives):
+                self.found[self.names.get(name, name)] = mark(data)
+        self.files.update(files)
+
+    def renamed(self, names: Mapping[str, str]) -> None:
+        for old, new in names.items():
+            if old in self.files:
+                self.files[new] = self.files.pop(old)
+                self.names.pop(new, None)
+            else:
+                self.names[new] = self.names.pop(old, old)
+                self.files.pop(new, None)
+        self.files.update(dict.fromkeys(names, (None, ())))
 
 
 def _bytes(place: Path) -> Optional[bytes]:
@@ -122,13 +141,36 @@ def _put_where_nothing_is(new: Path, place: Path) -> bool:
 
 def _exchange(a: Path, b: Path) -> bool:
     """Two files change their names in one moment. False: one is not there, or this system or disk cannot do it."""
+    return _rename(a, b, linux=2, mac=2) == 0
+
+
+def _rename(a: Path, b: Path, linux: int, mac: int) -> int:
+    """With one of the flags that `os.rename` does not have. Returns 0 or the number of the error."""
     try:
         libc, names = ctypes.CDLL(None, use_errno=True), (os.fsencode(a), os.fsencode(b))
-        if sys.platform == "darwin":
-            return libc.renamex_np(*names, 2) == 0
-        return libc.renameat2(-100, names[0], -100, names[1], 2) == 0
+        done = libc.renamex_np(*names, mac) if sys.platform == "darwin" else libc.renameat2(-100, names[0], -100, names[1], linux)
+        return 0 if done == 0 else ctypes.get_errno() or errno.EINVAL
     except (AttributeError, OSError, TypeError):
-        return False
+        return errno.ENOSYS
+
+
+def only_capitals(a: Path, b: Path) -> bool:
+    """Both names mean the same file, because this disk does not tell capitals apart. Two links to one file are two names in the list of the folder."""
+    return os.path.lexists(a) and os.path.lexists(b) and os.path.samestat(os.lstat(a), os.lstat(b)) and b.name not in os.listdir(b.parent)
+
+
+def new_name(a: Path, b: Path) -> None:
+    """A file or a folder gets another name, never one that something else has: then `FileExistsError`."""
+    if only_capitals(a, b):
+        os.rename(a, b)
+        return
+    why = _rename(a, b, linux=1, mac=4)
+    if why in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP):  # this system or disk does not know the flag
+        why = errno.EEXIST if os.path.lexists(b) else 0
+        if not why:
+            os.rename(a, b)
+    if why:
+        raise OSError(why, os.strerror(why), str(a), None, str(b))  # Python makes a `FileExistsError` and the like of it
 
 
 def on_the_disk(places: Iterable[Path]) -> None:
@@ -191,6 +233,39 @@ def same_file(files: Iterable[str], renames: Collection[tuple[str, str]], there:
             now = set()
         out |= now | {n for n in names - on if not names_of([n], renames, later=True) & (on - now)}
     return out
+
+
+def renamed_in(step: dict[str, Any], to: Callable[[str], str]) -> list[str]:
+    """A step on files names them from now on as they are called now. Returns these new names. None: it has none of them, or it knows another file by the new
+    name already and stays as it is."""
+    rev = step["revert"]
+    known = {*(rev[k] for k in ("path", "part1_path", "part2_path") if rev.get(k)), *(f["path"] for f in rev.get("files") or ()), *(rev.get("wrote") or ()),
+             *(n for k in ("made", "folders", "links") for n in rev.get(k) or ())}
+    now = {n: new for n in known if (new := to(n)) != n}
+    if not now or known & {*now.values()}:
+        return []
+
+    def name(n: str) -> str:
+        return now.get(n, n)
+
+    new = {**rev, **{k: name(rev[k]) for k in ("path", "part1_path", "part2_path") if rev.get(k)}}
+    if rev.get("files"):
+        new["files"] = [{**f, "path": name(f["path"])} for f in rev["files"]]
+    for k in ("made", "folders"):
+        if rev.get(k):
+            new[k] = [name(n) for n in rev[k]]
+    for k in ("wrote", "rights", "links"):
+        if rev.get(k):
+            new[k] = {name(n): v for n, v in rev[k].items()}
+    if rev.get("moved"):
+        new["moved"] = {name(a): name(b) for a, b in rev["moved"].items()}
+    if rev.get("command"):
+        new["command"] = [name(n) for n in rev["command"]]
+    step["revert"] = new
+    for k in ("run_kept", "left"):
+        if step.get(k):
+            step[k] = [name(n) for n in step[k]]
+    return sorted(now.values())
 
 
 LOADED = ("kv_mount", "kv_evict", "kv_reorder", "kv_pin", "thread_open")  # steps on what is loaded, not on a text

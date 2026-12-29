@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 
 import pytest
 
+from kvlink.studio import by_hand, undo_marks
 from kvlink.studio.adapters import OpenAIFallbackAdapter
 from kvlink.studio.kernel import StudioKernel
 
@@ -199,3 +201,111 @@ def test_the_model_does_not_hear_that_its_command_changed_what_the_person_did(ke
     assert (done.get("result") or done)["mutated_paths"] == ["src/c.py"] and f"[file_changed {name}" not in str(done)
     said = asked[-1][asked[-1].index("run_command") :]
     assert "not by you" in said and name in said[: said.index("not by you") + 1][-200:]
+
+
+@pytest.mark.parametrize("what", ["file", "folder"])
+@pytest.mark.parametrize("then", ["true", "echo more >> $F", "rm $F", "mv $F moved.py", "echo 'A = 9' > src/a.py", "chmod +x $F", "rm -r lib; mkdir lib"])
+def test_the_person_renames_by_hand_while_a_command_runs(kernel, tmp_path, what, then):
+    """Undo of the command, then Undo of the rename: everything is as before, whatever the command did to the file before or after."""
+    root = kernel.workspace_root
+    os.symlink("a.py", root / "src/link")
+    (root / "src/void").mkdir()
+    old, new = ("src/a.py", "lib/x.py") if what == "file" else ("src", "lib")
+    now = new if what == "file" else "lib/a.py"
+    before = {n: text(kernel, n) for n in "abc"}
+    began = len(kernel.undo_stack)
+    move = {}
+    meanwhile(kernel, tmp_path, lambda: move.update(by_hand.rename(kernel, old, new)), f"{then.replace('$F', now)}; echo x > made.txt")
+    steps = [e for e in kernel.undo_stack[began:] if e["revert"].get("command") or e["kind"] == "file_move"]
+    assert [e["kind"] for e in steps] == ["file_move", "multi_file_commit"]
+    claims = {f["path"] for f in steps[1]["revert"]["files"]}
+    assert claims == {"made.txt", *{"true": [], "echo 'A = 9' > src/a.py": ["src/a.py"] if what == "file" else [], "mv $F moved.py": [now, "moved.py"]}.get(
+        then, [now] if what == "file" or "-r" not in then else ["lib/a.py", "lib/b.py", "lib/c.py"])}
+    assert kernel.undo_event(steps[1]["id"])["ok"]
+    res = kernel.undo_event(move["undo"])
+    assert res["ok"], res
+    assert {n: text(kernel, n) for n in "abc"} == before and not (root / "lib").exists() and not (root / "made.txt").exists() and not (root / "src/a.py").stat().st_mode & 0o100
+    if what == "folder" and "-r" in then:  # a link that a command deletes is not brought back, but named
+        assert "lib/link" in steps[1]["left"]
+    else:
+        assert os.readlink(root / "src/link") == "a.py"
+
+
+def test_what_a_command_did_before_the_person_renamed_the_file_is_its_own(kernel, tmp_path):
+    began, go = tmp_path / "began", tmp_path / "go"
+    other = threading.Thread(target=run, args=(kernel, call("run_command", command=f"echo 'A = 5' > src/a.py; touch {began}; until [ -e {go} ]; do sleep 0.05; done")))
+    other.start()
+    try:
+        while not began.exists():
+            time.sleep(0.02)
+        by_hand.rename(kernel, "src/a.py", "src/z.py")
+        by_hand.rename(kernel, "src/z.py", "y.py")
+    finally:
+        go.touch()
+        other.join(60)
+    step = kernel.undo_stack[-1]
+    assert [f["path"] for f in step["revert"]["files"]] == ["y.py"] and [kernel.undo_event()["ok"] for _ in range(3)] == [True] * 3 and text(kernel, "a") == "A = 1\n"
+
+
+@pytest.mark.parametrize("then", ["true", "echo new > src/a.py"])
+def test_the_person_deletes_and_makes_files_while_a_command_runs(kernel, tmp_path, then):
+    root = kernel.workspace_root
+    done = []
+    step = meanwhile(kernel, tmp_path, lambda: done.extend([by_hand.delete(kernel, "src/a.py"), by_hand.make(kernel, "mine.py"), by_hand.make(kernel, "folder", folder=True)]), f"{then}; echo x > made.txt")
+    assert {f["path"] for f in step["revert"]["files"]} == {"made.txt", *(["src/a.py"] if then != "true" else [])}
+    assert kernel.undo_event(step["id"])["ok"] and not (root / "src/a.py").exists() and (root / "mine.py").exists()
+    assert all(kernel.undo_event(d["undo"])["ok"] for d in done) and text(kernel, "a") == "A = 1\n" and not (root / "mine.py").exists() and not (root / "folder").exists()
+
+
+@pytest.mark.parametrize("folder", [False, True])
+def test_the_list_of_changes_knows_the_new_name(kernel, folder):
+    """Before and after, keep, Undo of this file, and Undo of the whole run, all under the name that the person gave the file since."""
+    run(kernel, call("edit_file", path="src/a.py", old_text="A = 1", new_text="A = 2"), call("write_file", path="src/new.py", content="N = 1\n"))
+    by_hand.rename(kernel, *(("src", "lib") if folder else ("src/a.py", "lib/a.py")))
+    rows = {r["path"]: r for r in kernel.agent_runs.waiting()["files"]}
+    new = "lib/new.py" if folder else "src/new.py"
+    assert set(rows) == {"lib/a.py", new} and not any(r["held"] for r in rows.values()) and kernel.agent_runs.before_and_now("lib/a.py") == ("A = 1\n", "A = 2\n")
+    assert kernel.agent_runs.undo_files(["lib/a.py"])["ok"] and (kernel.workspace_root / "lib/a.py").read_text() == "A = 1\n"
+    assert kernel.agent_runs.undo_files([new])["ok"] and not (kernel.workspace_root / new).exists() and kernel.agent_runs.waiting()["files"] == []
+    assert kernel.undo_event()["ok"] and text(kernel, "a") == "A = 1\n" and not (kernel.workspace_root / "lib").exists()
+
+
+@pytest.mark.parametrize("what", ["rename", "rename a folder", "delete", "rename a hidden file"])
+def test_the_model_does_not_hear_that_its_command_did_what_the_person_did_by_hand(kernel, tmp_path, monkeypatch, what):
+    asked, stream = [], kernel.adapter.stream_completion
+    monkeypatch.setattr(kernel.adapter, "stream_completion", lambda *a, **kw: (asked.append(repr((a, kw))), stream(*a, **kw))[1])
+    (kernel.workspace_root / ".env").write_text("KEY=ZANZIBAR-998877\n")
+    began, go, events = tmp_path / "began", tmp_path / "go", []
+    reads = call("read_file", path="src/a.py")
+    command = call("run_command", command=f"touch {began}; until [ -e {go} ]; do sleep 0.05; done; echo 'C = 3' > top.py")
+    other = threading.Thread(target=lambda: events.extend(run(kernel, reads, command)))
+    other.start()
+    try:
+        until = time.monotonic() + 30
+        while not began.exists() and time.monotonic() < until:
+            time.sleep(0.02)
+        {"rename": lambda: by_hand.rename(kernel, "src/a.py", "src/z.py"), "rename a folder": lambda: by_hand.rename(kernel, "src", "lib"),
+         "delete": lambda: by_hand.delete(kernel, "src/a.py"), "rename a hidden file": lambda: by_hand.rename(kernel, ".env", "settings.txt")}[what]()
+    finally:
+        go.touch()
+        other.join(60)
+    done = [p for n, p in events if n == "tool_result" and p.get("tool") == "run_command"][-1]
+    said = asked[-1][asked[-1].index("run_command") :]
+    assert (done.get("result") or done)["mutated_paths"] == ["top.py"], said
+    if what == "rename a hidden file":
+        assert "settings.txt" not in said and "ZANZIBAR" not in said
+    else:
+        assert "src/a.py" in said and ("not by you" in said or "renamed" in said), said
+
+
+@pytest.mark.parametrize("command", ["for f in d/*; do echo more >> $f; done", "mkdir e && mv d/* e/"])
+def test_at_the_end_of_an_answer_each_file_is_looked_at_a_few_times_only(kernel, monkeypatch, command):
+    """It was each file for each file: after a command that changed 1,000, all of KVDeck stood still for half a minute."""
+    (kernel.workspace_root / "d").mkdir()
+    for i in range(30):
+        (kernel.workspace_root / f"d/f{i}.txt").write_text(f"{i}\n")
+    looks, mark_now = [], undo_marks.mark_now
+    monkeypatch.setattr(undo_marks, "mark_now", lambda k, rel, *a, **kw: (looks.append(rel), mark_now(k, rel, *a, **kw))[1])
+    run(kernel, call("run_command", command=command))
+    assert "28 more" in kernel.agent_runs.what_changed(kernel.undo_stack[-1]["run"])
+    assert max(map(looks.count, looks)) < 15

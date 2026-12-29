@@ -14,8 +14,9 @@ function folder(name, path) {
  * @param files  [{path, mode, hidden}]: the text files
  * @param rest   names of everything else; with "/" at the end: a folder that is not looked into
  * @param inside Map folder -> its names, of such folders that the person opened
+ * @param empty  folders with nothing in them
  */
-export function buildTree(files = [], rest = [], inside = new Map()) {
+export function buildTree(files = [], rest = [], inside = new Map(), empty = []) {
   const root = folder("", "");
   const into = (parts, count) => {
     let at = root;
@@ -50,6 +51,7 @@ export function buildTree(files = [], rest = [], inside = new Map()) {
       }
     }
   })(rest);
+  for (const path of empty) into(path.split("/"), 0);
   return root;
 }
 

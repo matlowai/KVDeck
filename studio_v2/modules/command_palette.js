@@ -90,6 +90,7 @@ export function createCommandPaletteController({
       { id: "door:guardrails", label: "Guardrails & Security Audit", category: "Doors", keywords: "guardrails audit security ro rw", action: () => onSwitchDoor?.("guardrails") },
       { id: "files:open", label: "Open a file by its name", category: "Files", keywords: "quick open go to", shortcut: "Ctrl+P", action: () => openPalette("files") },
       { id: "files:search", label: "Search in all files", category: "Files", keywords: "find text grep", shortcut: "Ctrl+Shift+F", action: () => onSearchFiles?.() },
+      { id: "files:replace", label: "Replace in all files", category: "Files", keywords: "rename exchange", shortcut: "Ctrl+Shift+H", action: () => onSearchFiles?.(true) },
       { id: "files:symbols", label: "Functions of the open file", category: "Files", keywords: "symbols outline methods classes go to", shortcut: "Ctrl+Shift+O", action: () => openPalette("symbols") },
       { id: "files:terminal", label: "Terminal", category: "Files", keywords: "shell console bash output commands", shortcut: "Ctrl+`", action: () => onTerminal?.() },
       { id: "ws:chronicler", label: "Chronicler Manuscript (Prose + Craft)", category: "Workspaces", keywords: "novel book chronicler craft", action: () => onOpenWorkspace?.("chronicler") },

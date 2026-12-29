@@ -5,6 +5,7 @@
 import { ask } from "./ask.js";
 import { changes, changesHtml, createDiffPane, drawList, wireChanges } from "./changes.js";
 import { createEditorTabs } from "./editor_tabs.js";
+import { createFilesByHand, nameForBoth, nameNow } from "./files_by_hand.js";
 import { createMemoryList, partName } from "./memory_list.js";
 import { isPhone } from "./phone.js";
 import { api, requestJson } from "./api_client.js";
@@ -49,7 +50,46 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     await sdk.refreshState();
     files.render();
   }
+  /** Files got other names, here or by another program: tabs, unsaved text and places go along. Told twice, the second time says nothing. */
+  function renamed(names) {
+    for (const { from, to } of names) {
+      const { now, free } = nameForBoth(nameNow(from, to), unsaved, [...files.paths(), ...tabs.paths()]);
+      for (const [was, name] of free) showToast(`Another file is called ${was} now. Your text for the one that is gone is not saved, and stands under ${name}.`);
+      emitLocal("files_renamed", { to: now });
+      tabs.renamed(now);
+      files.renamed(now);
+      marked = { path: now(marked.path) };
+      compared = [now(compared[0]), compared[1]];
+      for (const place of [...behind, ...ahead]) place.path = now(place.path);
+    }
+    markNews();
+  }
+  const hand = createFilesByHand({
+    renamed,
+    changed: () => Promise.all([files.again(), changes.load(), search.again()]),
+    settled() {
+      const wait = [];
+      emitLocal("saves_settled", wait);
+      return Promise.all(wait);
+    },
+    /** A tab with unsaved text stays, and says whether its file is there. */
+    gone(path, back) {
+      const now = nameNow(path, "");
+      if (!back) for (const p of tabs.paths().filter((t) => now(t) !== t)) if (!unsaved.includes(p)) tabs.close(p);
+      if (unsaved.includes(marked.path) && now(marked.path) !== marked.path) emitLocal("open_file", { path: marked.path, stay: true });
+    },
+    reveal(path, { open }) {
+      files.reveal(path);
+      if (open) {
+        tabs.keep(path);
+        openFile(path);
+        uncover();
+      } else $("workspace-files-list")?.focus();
+    },
+    unsaved: () => unsaved,
+  });
   const files = createWorkspaceFilesDrawer({
+    hand,
     onOpenFile: openFile,
     onKeep: (path) => tabs.keep(path),
     onLoad: (path, on) => (on ? reload(() => sdk.kv.mountFile(path, "T1"), "Not loaded") : reload(() => sdk.kv.evict(sdk.getState()?.activeBricks?.find((b) => b.file === path)?.id), "Not taken out")),
@@ -94,6 +134,8 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   });
 
   const search = createSearchPane({
+    hand,
+    unsaved: () => unsaved,
     onOpen(path, { stay, ...place }) {
       emitLocal("open_file", { path, ...place, stay: stay || isPhone() });
       if (!stay) uncover();
@@ -155,15 +197,16 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     drawChanges();
   });
   /** `name`: all places with this name. Else what is marked. */
-  function startSearch(name) {
+  function startSearch(name, replace) {
     const marked = name || String(window.getSelection?.() || "");
     sheet("search");
-    search.start(marked.includes("\n") ? "" : marked.trim(), { whole: Boolean(name) });
+    search.start(marked.includes("\n") ? "" : marked.trim(), { whole: Boolean(name), replace });
   }
 
   sdk.ui.onLocal("unsaved_files", ({ paths }) => {
     unsaved = paths;
     files.setUnsaved(paths);
+    search.draw();
     if (shown) tabs.unsaved(paths);
   });
   sdk.ui.onLocal("file_shown", ({ path, was, again }) => {
@@ -179,6 +222,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
   for (const event of ["state_sync", "file_saved"]) {
     sdk.onEvent(event, (ev) => {
       if (ev?.reason === "agent_terminal") terminal.news(ev);
+      if (ev?.reason === "files_renamed" && ev.renamed) renamed(ev.renamed);
       if (event === "state_sync" && !FILES_CHANGED.test(String(ev?.reason))) return;
       clearTimeout(soon);
       soon = setTimeout(() => (shown ? load() : changes.load()), 400); // an agent writes several files in a row: once after them, not once for each
@@ -248,6 +292,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
     const ctrl = (ev.ctrlKey || ev.metaKey) && !ev.altKey;
     const key = ev.key.toLowerCase();
     if (ctrl && ev.shiftKey && key === "f") startSearch();
+    else if (ctrl && ev.shiftKey && key === "h") startSearch("", true);
     else if (ctrl && ev.shiftKey && key === "o") palette?.open("symbols");
     else if (ctrl && ev.shiftKey && key === "e") {
       sheet("files");
@@ -294,6 +339,7 @@ export function createCodeView({ sdk, emitLocal, openTab }) {
       ev.stopPropagation();
     });
     document.addEventListener("click", (ev) => !ev.target.closest?.("#workspace-lab-menu, #btn-workspace-lab") && menu(false));
+    document.addEventListener("mousedown", (ev) => !hand.menuOpen(ev.target) && hand.closeMenu());
     window.addEventListener("keydown", onKey, true); // before the editor, which writes "∑" for Alt+W on some keyboards
     window.addEventListener("focus", () => shown && load()); // another program may have changed files meanwhile
     window.addEventListener("beforeunload", (ev) => unsaved.length && ev.preventDefault());

@@ -47,7 +47,8 @@ export function downloadJson(filename, obj) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function showToast(message, isError = false) {
+/** `more`: {button, run}, one thing that can be done about it. */
+export function showToast(message, isError = false, more = null) {
   if (typeof document === "undefined") return;
   const host = document.getElementById("toast-region");
   if (!host) return;
@@ -55,8 +56,16 @@ export function showToast(message, isError = false) {
   el.className = `toast${isError ? " is-error" : ""}`;
   el.textContent = String(message || "");
   el.onclick = () => el.remove();
+  if (more) {
+    const act = document.createElement("button");
+    act.type = "button";
+    act.className = "btn btn-xs toast-act";
+    act.textContent = more.button;
+    act.onclick = more.run;
+    el.appendChild(act);
+  }
   host.appendChild(el);
-  setTimeout(() => el.remove(), Math.min(12000, Math.max(3400, 60 * el.textContent.length)));  // long enough to read it
+  setTimeout(() => el.remove(), more ? 12000 : Math.min(12000, Math.max(3400, 60 * el.textContent.length)));  // long enough to read it, and to press the button
 }
 
 export function formatTierDisplay(capabilities) {

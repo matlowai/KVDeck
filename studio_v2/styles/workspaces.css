@@ -396,6 +396,17 @@
   .search-said { padding: 0 10px 8px; border-bottom: 1px solid var(--border); color: var(--text-2); font-size: 12px; }
   .search-said:empty { padding: 0; }
   .ws-file-item.search-hit { padding-left: 12px; font-family: var(--font-mono, monospace); font-size: 12px; }
+  .search-put { display: flex; flex-wrap: wrap; flex: 1 1 100%; gap: 6px; }
+  .search-put.is-hidden { display: none; }
+  .search-put > * { flex: 1 1 100%; }
+  #search-list.is-replacing { --row: 38px; } /* two lines: as it is, as it will be */
+  .search-both { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; line-height: 17px; }
+  .search-leave[aria-pressed="true"] { opacity: 1 !important; }
+  .search-text del { background: color-mix(in srgb, var(--red) 22%, transparent); }
+  .search-text ins { background: color-mix(in srgb, var(--emerald) 28%, transparent); text-decoration: none; }
+  .search-hit > .search-text { flex: 1 1 0; }
+  .ws-file-item.is-out > :not(.search-leave) { opacity: .5; }
+  .search-stays { flex: none; color: var(--amber); font-size: 11px; }
   .search-line { flex: none; min-width: 30px; color: var(--text-2); text-align: right; }
   .search-text { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
   .search-text mark { background: color-mix(in srgb, var(--amber) 35%, transparent); color: inherit; border-radius: 2px; }
@@ -446,6 +457,12 @@
   .ws-file-load { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--text-1); font-size: 15px; line-height: 1; cursor: pointer; }
   .ws-file-load:not(.is-loaded) { opacity: 0; }
   .ws-file-item:hover .ws-file-load, .is-focused .ws-file-load, .ws-file-load:focus-visible { opacity: 1; }
+  .ws-file-item.is-over { outline: 1px solid var(--emerald); outline-offset: -1px; background: var(--emerald-bg); }
+  .ws-file-menu { position: fixed; top: 0; right: auto; z-index: 60; min-width: 190px; }
+  .ask-name { width: min(420px, calc(100vw - 32px)); }
+  .ask-name label { display: block; margin-bottom: 8px; overflow-wrap: anywhere; }
+  .ask-name .input { width: 100%; font-size: 16px; } /* smaller ones make a phone zoom in */
+  .ask-dialog .ask-why { min-height: 1.3em; margin: 6px 0 10px; color: var(--red); font-size: 13px; }
   .ws-file-load:hover { background: var(--hover-bg); }
   .ws-file-load.is-loaded:hover .ws-file-dot { background: none; box-shadow: inset 0 0 0 2px var(--emerald); }
   .ws-file-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); }

@@ -27,12 +27,13 @@ class Change(NamedTuple):
 def of_an_answer(kernel: Any, run: str) -> tuple[list[Change], int]:
     """What stands otherwise now than before this answer, for each file that it changed. And the number of new files that only a command made and
     Git ignores: what a build leaves, which nobody looks at one by one."""
-    from kvlink.studio.agent_runs import _files_of
+    from kvlink.studio.agent_runs import _not_by_commands
 
     runs, out = kernel.agent_runs, []
     with kernel._lock:
         files, steps = runs._changes(run)[0], runs._steps(run)
-        made = [f for f, (data, left, _) in files.items() if data is None and left and all(f in (e["revert"].get("command") or ()) for e in steps if f in _files_of(e))]
+        besides = _not_by_commands(steps)
+        made = [f for f, (data, left, _) in files.items() if data is None and left and f not in besides]
         built = {f for f, ignored in zip(made, runs._not_of_the_project(made)) if ignored}
         moved = {new: old for e in steps for old, new in (e["revert"].get("moved") or {}).items() if old in files}
         for name, (data, left, _) in files.items():

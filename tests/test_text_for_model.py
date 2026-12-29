@@ -47,10 +47,15 @@ source_views.py:resolve_python_view
 # The person at the page sees it, or it is written, counted, hashed, compared or only looked at for tags and names.
 # `Pilots._read` and `Work._write` read so only for an agent that the person lets act as themselves.
 # `_read` of `agent_shell` looks up what has to be left out of a terminal's text.
+# `by_hand` and `replaced`: only the person may ask for these (`_by_hand` of the server), and the texts go into the file or the step for Undo.
 # `_no_link_in` opens a file without the right to read it (O_PATH) and asks only for its name.
 PERSON_OR_WRITING = """
 agent_policy.py:KVOSPolicy.left_unloaded
 text_search.py:look
+text_search.py:replaced
+by_hand.py:make
+by_hand.py:_take
+by_hand.py:_texts_as_they_are
 guardrails.py:_no_link_in
 git_source.py:_index_of
 pilots.py:Pilots._read
