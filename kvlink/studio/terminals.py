@@ -199,6 +199,7 @@ class Terminal(Session):
         self.keep, self._heard = keep, heard
         self.start, self.out = 0, bytearray()  # the last output, and how much came before it
         self.ended: Optional[int] = None
+        self.closed = False  # it is on its way out, and still in the list until its thread has seen that
         self._lock = threading.Lock()
         self._front = (0, "")
         self.cols, self.rows = cols, rows
@@ -309,6 +310,7 @@ class Terminal(Session):
         return self.runs() or self.left()
 
     def close(self) -> None:
+        self.closed = True
         with contextlib.suppress(OSError):
             self._stop.close()
 

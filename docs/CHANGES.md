@@ -12,6 +12,9 @@ The short list, newest first. For everything else there is the [commit log](http
   - **Repaired:** with “ask before each command”, a command could run without a question if it hid behind a comment or quotes, such as `ls # it's` with a second line behind it. KVDeck now reads quotes and comments as the shell does.
   - **Repaired:** a hidden file that a command named by way of the current folder, such as `~+/notes.md` or `$PWD/notes.md`, was not recognised, and its text could reach the model without a question.
 - **Repaired: Undo right after an answer could bring KVDeck to a standstill.** If you pressed “Undo all of it” in the moment in which KVDeck stored the files of that answer, each could wait for the other, and only a restart helped.
+- **The coding agent hears it when you say no to a change of a file.** It was only told that a yes is needed, and asked you again. If nobody has answered, it is told that this is not a no.
+- **Repaired: the first line in the agent's terminal could be lost.** If an answer began right behind another one, for example with a message that you had typed ahead, it got the terminal of the answer before, which was just closing.
+- **Repaired: two rare ways past a question.** With “ask before each command”, `git status` in a folder with a Git repository of its own could start a program that this repository brings along, for example from an archive; now you are asked, once for each such folder. And `diff old a.py` showed the hidden `old/a.py` without a question; it is named now.
 - **The first question in a very large folder starts sooner.** KVDeck held every file of the folder against your rules only to tell the model how many there are. With 40,000 files the question now leaves after 0.9 instead of 3.9 seconds; from 5,000 files on, the model hears “more than 5,000”.
 
 ## December 28, 2026

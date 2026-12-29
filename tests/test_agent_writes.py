@@ -179,6 +179,17 @@ def test_files_that_run_later_are_asked_about_for_each_text(k):
     assert asked == [".vscode/tasks.json"] and not (k.workspace_root / ".vscode").exists()
 
 
+def test_the_agent_hears_that_the_person_said_no(k, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It read "requires explicit human approval" and asked the person for the yes that it had just been refused."""
+    write = call("write_file", path=".vscode/tasks.json", content="{}\n")
+    said = str(go(k, write, yes=False))
+    assert "The person said no to this change" in said and "requires explicit human approval" not in said
+    monkeypatch.setattr(k, "was_answered", lambda *a: False)
+    said = str(go(k, write, yes=False))
+    assert "That is not a no" in said and "The person said no" not in said
+
+
+
 def test_a_run_can_be_taken_back_after_a_restart(k, tmp_path):
     was = files(k)
     go(k, edit("app.py", "x = 1", "x = 2"), call("write_file", path="lib/new.py", content="n = 1\n"), sh("rm old.py; mv run.sh go.sh"))

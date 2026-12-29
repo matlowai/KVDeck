@@ -809,3 +809,9 @@ def test_both_pages_show_the_notice_and_its_buttons() -> None:
 
 def test_a_comparison_of_two_agents_has_no_second_try(k) -> None:
     assert CodingAgentRunner(k).second_try is False
+
+
+def test_nobody_said_no_where_nobody_was_asked(k) -> None:
+    sent = model(k, *FIRST, call("write_file", path=".vscode/tasks.json", content="{}\n"), edit(MINUS, RIGHT), run(), "Now it adds.")
+    turn(k, auto_approve_writes=False, interactive_approvals=True)
+    assert not k.pending_approvals and "nobody can be asked now" in str(sent) and "The person said no" not in str(sent)

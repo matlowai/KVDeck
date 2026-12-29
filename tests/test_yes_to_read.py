@@ -175,6 +175,54 @@ def test_the_folder_in_other_words_names_a_hidden_file_too(p) -> None:
     assert p.agent_runs.question("cat link/../gamma.py")[0] == ["far/gamma.py", "gamma.py"] or "far/gamma.py" in p.agent_runs.question("cat link/../gamma.py")[0]
 
 
+def test_what_diff_opens_in_a_folder_is_named(p) -> None:
+    """`diff -y old app.py` showed lines of the hidden old/app.py, and nobody was asked."""
+    for name in ("old/app.py", "new/app.py", "old/in/deep.py", "new/in/deep.py", "old/only.py"):
+        (p.workspace_root / name).parent.mkdir(parents=True, exist_ok=True)
+        (p.workspace_root / name).write_text(f"x = '{name}'\n")
+    hides(p, "old/app.py", "old/in/deep.py", "old/only.py")
+    named = lambda command: p.agent_runs.question(command)[0]  # noqa: E731
+    assert named("diff -y old app.py") == named("diff app.py old") == named("cd old && diff ../app.py .") == ["old/app.py"]
+    assert named("diff old new") == ["old/app.py"] and named("diff -r old new") == named("git diff --no-index old new") == ["old/app.py", "old/in/deep.py"]
+    assert named("diff -rq old new") == named("git diff --no-index --stat old new") == []  # it says only which files differ
+    assert named("git diff --no-index --stat -p old new") == ["old/app.py", "old/in/deep.py"]
+    assert named("diff -r --exclude=deep.py old new") == ["old/app.py"] and "old/only.py" in named("diff -rN new old")
+    (p.workspace_root / "new/app.py").write_text((p.workspace_root / "old/app.py").read_text())
+    assert named("diff old new") == [] and "old/app.py" in named("diff -y old new")  # nothing is shown of what is the same, but side by side it is
+    (p.workspace_root / "new/app.py").write_text("x = 'new/app.py'\n")
+    assert named("diff new app.py") == named("diff app.py show.py") == named("diff -r new new/in") == named("ls old new") == []
+
+
+def test_git_is_asked_about_where_the_project_names_a_program(p) -> None:
+    """A folder with a repository of its own, as an archive can bring it."""
+    from kvlink import git_safe
+
+    git = lambda where, *a: subprocess.run(["git", *a], cwd=where, check=True, capture_output=True)  # noqa: E731
+    (inner := p.workspace_root / "docs/r").mkdir(parents=True)
+    git(inner, "init", "-q")
+    (p.workspace_root / "docs/run.sh").write_text("#!/bin/sh\ntouch ran.txt\n")
+    (p.workspace_root / "docs/run.sh").chmod(0o755)
+    who = played(p, sh("cd docs/r && git status"), say=said(False), mode="ask")[0]
+    assert who.asked == []
+    git(inner, "config", "core.fsmonitor", "../run.sh")
+    assert git_safe.starts_programs(inner) and p.agent_runs.git_starts("cd docs/r && git status") == "docs/r" and not p.agent_runs.git_starts("cd docs/r && ls")
+    who = played(p, sh("cd docs/r && git status"), say=said(False), mode="ask")[0]
+    assert [a.get("why") for a in who.asked] == ["Git can start a program here that docs/r brings along. A yes holds for Git there until KVDeck ends."]
+    for command in ("git -C docs/r status", "git --no-pager -C docs -C r diff", 'cd docs/"r" && git status', "cd docs/r 2>&1 && git status", "cd d*/r && git status", "cd $PWD/docs/r && 'git' status"):
+        assert p.agent_runs.git_starts(command) == "docs/r", command
+    git(inner, "config", "--unset", "core.fsmonitor")
+    assert not p.agent_runs.git_starts("git -C docs/r status")
+    (hook := inner / ".git/hooks/post-index-change").parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\ntouch ran.txt\n")
+    hook.chmod(0o755)  # `git status` starts it by itself
+    who = played(p, sh("git -C docs/r status"), say=said(False), mode="ask")[0]
+    assert [a.get("why") for a in who.asked] == ["Git can start a program here that docs/r brings along. A yes holds for Git there until KVDeck ends."]
+    assert not list(p.workspace_root.rglob("ran.txt"))
+    who = played(p, sh("git -C docs/r status"), sh("git -C docs/r diff"), sh("git -C docs/r add ."), say=said(True), mode="ask")[0]
+    assert who.commands() == ["git -C docs/r status", "git -C docs/r add ."]  # else a filter for notebooks would be asked about each time
+    assert played(p, sh("git -C docs/r log"), say=said(False), mode="ask")[0].asked == []
+
+
 def test_a_program_in_the_project_itself_is_asked_about(p, monkeypatch: pytest.MonkeyPatch) -> None:
     assert p.agent_runs.question("cat beta.py")[1]
     (own := p.workspace_root / ".venv/bin").mkdir(parents=True)
@@ -200,6 +248,13 @@ def test_the_terminal_of_the_agent_knows_of_it(p) -> None:
 def test_in_the_terminal_a_yes_to_more_than_reading_is_for_one_line(p) -> None:
     who, sent, _ = played(p, typed("python3 beta.py; tail -2 beta.py"), typed("python3 show.py"), say=said(True), mode="auto")
     assert len(who.asked) == 1 and "reads" not in who.asked[0] and "a * b * 77001" in sent and "lines left out" in sent
+
+
+def test_an_answer_right_behind_another_gets_a_terminal_that_works(p) -> None:
+    """The terminal of the answer before was on its way out and still in the list: the first line went there and did not run."""
+    for n in range(6):
+        sent = played(p, typed(f"echo one_{n}"), typed(f"echo two_{n}"), say=said(True), mode="auto")[1]
+        assert "This terminal has ended" not in sent and sent.count(f"two_{n}") > 1
 
 
 def test_a_no_in_the_terminal(p) -> None:

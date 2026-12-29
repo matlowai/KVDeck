@@ -125,7 +125,7 @@ def works(t: Terminal) -> bool:
 
 def find(kernel: Any, me: str, name: str, line: str) -> Optional[Terminal]:
     """`me`: the id of the agent. Without a name, or with one that does not exist: for a line one of its own that is free, else the one that it used last. None: there is none."""
-    ts = kernel.terminals.all()
+    ts = [t for t in kernel.terminals.all() if not t.closed]  # an answer that begins right behind another one would get the terminal of that
     if name:
         called = name.strip().lower()
         found = next((t for t in ts if called in (t.name.lower(), t.id)), None)

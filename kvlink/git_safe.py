@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Optional
 
@@ -70,6 +71,7 @@ def _once(read: Callable[..., Any]) -> Callable[..., Any]:
                 _kept.pop(old, None)
             _kept[key] = (now, read(folder, env))
         return _kept[key][1] if key in _kept else read(folder, env)
+    kept.now = read  # type: ignore[attr-defined]
     return kept
 
 
@@ -132,6 +134,47 @@ def _ordinary(folder: Path, depth: int = 0) -> bool:
     if depth > 8 or len(_set_back(folder, env)) > 1:
         return False
     return all(_ordinary(inner, depth + 1) for inner in _inner_projects(folder, _with(env, [("core.hooksPath", os.devnull)])))
+
+
+# What Git starts when it only shows something, if the settings name it. The second: to fetch what a partial clone lacks. A name between the dots can be empty.
+_STARTS = re.compile(r"core\.(?:fsmonitor|alternaterefscommand)|diff\.(?:external|.*\.(?:textconv|command))|filter\..*\.(?:clean|smudge|process)|gpg\.(?:.+\.)?program")
+_FETCHES = re.compile(r"core\.(?:sshcommand|gitproxy|askpass)|credential\..+|protocol\..+|remote\..+\.(?:uploadpack|vcs)")
+_AT_ONCE = 8  # projects looked at side by side: 150 submodules one after the other took 9 s. Each look is three short calls of Git
+
+
+def _starts_here(folder: Path) -> tuple[bool, list[Path]]:
+    """Whether Git, typed here, can start something that this project brings along, and the projects inside it."""
+    try:
+        env = _env()
+        names = [name for name, value in _set_back.now(folder, env) if not value]  # as they are now: a command can have set one a moment ago
+        if any(_STARTS.fullmatch(n) for n in names):
+            return True, []
+        ask = lambda *a: subprocess.run([_program(), *a], cwd=folder, env=env, capture_output=True, timeout=5).stdout  # noqa: E731
+        if any(_FETCHES.fullmatch(n) for n in names) and re.search(rb"promisor|extensions\.partialclone", ask("config", "--list", "--name-only")):
+            return True, []
+        hook = os.fsdecode(ask("rev-parse", "--git-path", "hooks/post-index-change").rstrip(b"\n"))  # `git status` writes its index anew, and then this one runs
+        if hook and os.access(os.path.join(folder, hook), os.X_OK):
+            return True, []
+        return False, _inner_projects.now(folder, _with(env, [("core.hooksPath", os.devnull), ("core.fsmonitor", "")]))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return os.path.isdir(folder), []
+
+
+def starts_programs(folder: Path | str) -> bool:
+    """Whether `git diff` or `git status`, typed in this folder, can start a program that the project itself brings along, or one inside it."""
+    seen: set[str] = set()  # each only once: links from one to the next would else be followed for ever
+    now = [Path(folder)]
+    with ThreadPoolExecutor(_AT_ONCE) as side_by_side:
+        while now:
+            new = {os.path.realpath(p): p for p in now}
+            now = []
+            for starts, inner in side_by_side.map(_starts_here, [p for real, p in new.items() if real not in seen]):
+                if starts:
+                    side_by_side.shutdown(wait=False, cancel_futures=True)
+                    return True
+                now += inner
+            seen.update(new)
+    return False
 
 
 def run(folder: Path | str, *args: str, data: Optional[bytes] = None, env: Optional[Mapping[str, str]] = None, timeout: float = 10) -> subprocess.CompletedProcess[bytes]:

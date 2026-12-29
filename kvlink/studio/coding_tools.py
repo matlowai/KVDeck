@@ -49,7 +49,7 @@ from kvlink.studio.hidden_output import LEFT_OUT, ends, ends_without
 from kvlink.studio.key_texts import KeyTexts, not_keys
 from kvlink.studio.line_ends import plain
 from kvlink.studio.mcp_connector import stored_keys, without_keys
-from kvlink.studio import found_lines, git_source, last_step, ordinary_harm
+from kvlink.studio import found_lines, git_source, last_step, ordinary_harm, stopping
 from kvlink.studio.runs_later import WHY
 from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog, _mark
 from kvlink.studio.stashes import Stashes
@@ -303,6 +303,7 @@ class CodingToolbox:
         self.auto_approve_writes = bool(auto_approve_writes)
         self.auto_approve_commands = bool(auto_approve_commands)
         self.interactive_approvals = bool(interactive_approvals)
+        self._asked = False  # whether the last question reached anybody
         self.defer_brick_refresh = bool(defer_brick_refresh)
         self.allowed_tools = allowed_tools
         self.on_command_chunk = on_command_chunk
@@ -1050,13 +1051,16 @@ class CodingToolbox:
                 and not (self.run is not None and self.run.auto and self.kernel.agent_runs.is_open(self.run)))
 
     def _request_approval(self, tool: str, arguments: dict[str, Any]) -> bool:
+        self._asked = False  # in a second try, and when the time is over, nobody is
         if self.log is not None and self.log.second and tool != "term.run_command":
             return False
         if self.turn_deadline is None:
+            self._asked = True
             return self.kernel.request_tool_approval_blocking(tool, arguments)
         asked = time.perf_counter()
         if self.turn_deadline <= asked:
             return False
+        self._asked = True
         approved = self.kernel.request_tool_approval_blocking(tool, arguments)  # it waits as long as without a limit: this time does not count
         waited = time.perf_counter() - asked
         self.waited_s += waited
@@ -1098,6 +1102,11 @@ class CodingToolbox:
                         raise AccessDeniedByGuardrail(rel_posix, "This path is hidden from agents", actor=self.actor, mode="deny")
                     self.kernel.guardrails.check_file_access(path, op="write", actor="human", approval_granted=True)
                     return resolved, rel_posix, True
+                if not self._asked or stopping.stopped():  # the last: Stop ended the question
+                    raise AccessDeniedByGuardrail(rel_posix, "This needs the yes of a person, and nobody can be asked now. It was not written", actor=self.actor, mode="deny") from exc
+                said = self.kernel.was_answered(tool_name, {"path": str(path), "text": text})  # else the agent asks for the yes that it did not get
+                raise AccessDeniedByGuardrail(rel_posix, "The person said no to this change. It was not made. Do not try it in another way" if said else
+                                              "Nobody answered the question whether this may be written. It was not written. That is not a no", actor=self.actor, mode="deny") from exc
             raise
 
     def _before_write(self) -> Optional[Callable[[str, Optional[bytes], bytes], None]]:

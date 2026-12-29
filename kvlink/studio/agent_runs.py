@@ -15,6 +15,7 @@ command that a person says yes to.
 from __future__ import annotations
 
 import contextlib
+import glob
 import os
 import re
 import stat
@@ -152,9 +153,14 @@ def until_it_ends(names: Collection[str]) -> str:
     return f"A yes lets the model read {'them' if len(names) > 1 else 'it'} until this answer ends."
 
 
+_IN_WORDS = re.compile(r"""-C\s+('[^']*'|"[^"]*"|\S+)""")
+_GIT_IN = re.compile(r"""(?:^|\s)git((?:\s+(?:-C\s+(?:'[^']*'|"[^"]*"|\S+)|--no-pager))*)(?=\s|$)""")
+
+
 class AgentRuns:
     def __init__(self, kernel: Any) -> None:
         self.kernel = kernel
+        self.git_is_fine: set[str] = set()  # folders for which the person has said yes to what Git starts there (`git_starts`)
         self._output = HiddenOutput(kernel.workspace_root)
         self._now: dict[str, Run] = {}
         self._ended: dict[str, Run] = {}
@@ -253,6 +259,25 @@ class AgentRuns:
         places = {os.path.normpath(os.path.join(root, f, d)) for d in surroundings(self.kernel.workspace_root).get("PATH", "").split(os.pathsep) for f in folders}
         return not any(os.path.lexists(os.path.join(d, p)) for d in places if inside(d) or inside(os.path.realpath(d)) for p in (*SHOWS, "bash", "sh"))
 
+    def git_starts(self, command: str) -> str:
+        """The folder in which Git, if this command asks it to show something, can start a program that the project itself brings along: one that its settings name, or
+        a hook. A folder that came with an archive can hold such, but a filter for notebooks is one too: a yes holds for the folder until KVDeck ends.
+        Empty: none. It costs about 70 ms, so it is asked only where commands need a yes."""
+        plain = re.sub(r"\\\n", "", command)
+        plain = re.sub(r"\d?>&\d", " ", re.sub(r"\\(\w)", r"\1", re.sub(r"""(['"])([\w./~+-]*)\1""", r"\2", plain)))  # `"git"`, `docs/"r"`, `g\it`, `cd r 2>&1`
+        plain = re.sub(r"(?:\$PWD|\$\{PWD\}|~\+)(?=/)", ".", plain)
+        there: dict[str, None] = {}
+        for part, _, folders in self._files.pieces(plain):
+            if not (m := _GIT_IN.search(part)):
+                continue
+            for to in _IN_WORDS.findall(m[1]):  # `git -C docs/r status`
+                folders = [os.path.join(f, os.path.expanduser(to.strip("'\""))) for f in folders]
+            there.update(dict.fromkeys(folders))
+        root = self.kernel.workspace_root
+        found = [g for f in there for g in (sorted(glob.glob(f, root_dir=root)) if re.search(r"[*?\[]", f) else [f])]
+        names = {shown_name(name) if (name := os.path.normpath(f)) != "." else "this project": f for f in found}
+        return next((name for name, f in names.items() if name not in self.git_is_fine and git_safe.starts_programs(root / f)), "")
+
     def begin_with_yes(self, run: Run) -> None:
         run.yes = run.auto = True
 
@@ -281,7 +306,7 @@ class AgentRuns:
         `own_shell`: it is typed into a terminal of the agent, where `cat` can be something else by now. A yes to read holds for one line there."""
         if run is None or stopping.stopped() or run.id not in self._now:
             return False
-        looks = run.gate is None and not run.on_right_of and only_looks(command)
+        looks = run.gate is None and not run.on_right_of and not self.is_open(run) and only_looks(command) and not self.git_starts(command)
         if not (looks or self.is_open(run)) or self.asks_anyway(command, self.read_by_yes(run) if not own_shell and self._only_reads(command) else ()):
             return False
         with self.kernel._lock:

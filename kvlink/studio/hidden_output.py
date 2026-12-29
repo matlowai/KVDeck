@@ -7,11 +7,14 @@ By text: a program that changes a text before it prints it is not noticed.
 from __future__ import annotations
 
 import contextlib
+import filecmp
+import fnmatch
 import glob
 import itertools
 import mmap
 import os
 import re
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -143,6 +146,42 @@ class CommandFiles:
     def named(self, part: str, folders: Sequence[str] = (".",)) -> Iterator[tuple[str, str, Optional[list[str]]]]:
         """The places in the project that a piece of a command names, each with ">" before it if it is written to, and the word that names
         them. None instead of the places: they are too many to look at each of them. `folders`: where the command runs (`pieces`)."""
+        seen: list[str] = []
+        for sign, raw, there in self._named(part, folders):
+            seen += there or ()
+            yield sign, raw, there
+        if (m := _COMPARES.match(part)) and (also := self._compared(dict.fromkeys(seen), bool(m[1] or _EACH_FOLDER.search(part)), part)):
+            yield "", "diff", also
+
+    def _compared(self, places: Iterable[str], deep: bool, part: str) -> list[str]:
+        """The hidden files whose text `diff` can show and that are not in its words: `diff old a.py` reads old/a.py, and `diff old new` what is in both."""
+        words: list[str] = []
+        with contextlib.suppress(ValueError):
+            words = shlex.split(part, comments=True)
+        options = [w for w in words if w[0:1] == "-" and w != "--no-index"]
+        ordinary = bool(words) and all(_ORDINARY_DIFF.fullmatch(w) for w in options)  # with any other option we do not know that nothing of a file is shown
+        if options in (["--name-only"], ["--name-status"], ["--stat"]) or ordinary and words[0] != "git" and any(w == "--brief" or re.fullmatch(r"-\w*q\w*", w) for w in options):
+            return []  # it says only which files differ
+        left_out = [b for a, b in zip(words, words[1:]) if a == "-x"] + [w[10:] for w in options if w.startswith("--exclude=")] if ordinary else []
+        alone = any(w == "--new-file" or re.fullmatch(r"-\w*N\w*", w) for w in options)  # it shows also what is only on one side
+        folders, files = [], []
+        for p in places:
+            (folders if (self.root / p).is_dir() else files).append(p)
+        files = [f for f in files if os.path.basename(f) not in left_out]
+        out = [n for d in folders for f in files if (self.root / (n := os.path.normpath(f"{d}/{os.path.basename(f)}"))).is_file()]
+        for d in folders if len(folders) > 1 else ():
+            for n in self._hidden_below(d):
+                rest = os.path.relpath(n, d)
+                others = [o for o in folders if o != d and (self.root / o / rest).is_file()]
+                if not (deep or os.sep not in rest) or not (others or alone) or any(fnmatch.fnmatchcase(one, x) for x in left_out for one in rest.split(os.sep)):
+                    continue
+                with contextlib.suppress(OSError):
+                    if ordinary and others and all(filecmp.cmp(self.root / n, self.root / o / rest, shallow=False) for o in others):
+                        continue  # the same on both sides: nothing of it is shown
+                out.append(n)
+        return out
+
+    def _named(self, part: str, folders: Sequence[str]) -> Iterator[tuple[str, str, Optional[list[str]]]]:
         for sign, raw, name in self.words(part, folders):
             if not name or name.startswith("-") and "/" not in name:
                 continue
@@ -561,6 +600,9 @@ _GOES = re.compile(r"""[\s({]*(?:(?:builtin|command)\s+)?(?:cd|pushd)\s+(?:-[LPe
 _IN_QUOTES = re.compile(r"""'[^']*'|"(?:[^"\\]|\\.)*\"""")
 _WITH_QUOTES = re.compile(r"""(>?)\s*((?:[^\s'"<>();&|`]*(?:'[^']*'|"(?:[^"\\]|\\.)*"))+[^\s'"<>();&|`]*)""")
 _QUOTED = re.compile(r"""\\.|(?:(?<=\s)|^)#[^\n]*|'[^']*'|"(?:[^"\\]|\\.)*\"""")
+_COMPARES = re.compile(r"\s*(?:\S*/)?(?:(?:s|color)?diff|(git)\s(?:.*\s)?diff\s(?:.*\s)?--no-index)\s")
+_ORDINARY_DIFF = re.compile(r"-[abBdEiNpqrstTuwZ\d]+|-x|-U\d*|--(?:brief|recursive|new-file|unified(?:=\d+)?|exclude=.*|color(?:=\w+)?)")
+_EACH_FOLDER = re.compile(r"\s(?:-[a-zA-Z]*r|--rec)")
 # The folder in which it runs, in other words.
 _WHERE_IT_IS = re.compile(r"(?:~\+|\$PWD|\$\{PWD\}|/proc/(?:self|thread-self|\$\$)/cwd|(~-|\$OLDPWD|\$\{OLDPWD\}))(?=/|$)")
 _LONE_STAR = re.compile(r"(?<![^\W\d])(?<![./*-])\*+(?![./*-])(?![^\W\d])")

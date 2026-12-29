@@ -13912,6 +13912,8 @@ class StudioKernel:
             req["status"] = "approved" if approved else "rejected"
             if approved and for_run and req.get("run_id"):
                 self.agent_runs.say_yes(req["run_id"])
+            if approved and not by and req.get("_git_in"):
+                self.agent_runs.git_is_fine.add(req["_git_in"])
             if approved and not by and req.get("reads"):  # an agent that answers for the person says yes to this one only
                 self.agent_runs.let_read(req["_reads_in"], req["reads"], rules)
             req["resolved_at"] = round(time.time(), 3)
@@ -14888,6 +14890,9 @@ class StudioKernel:
                 record["run_id"] = run.id  # this question can be answered with "Yes for this run"
                 if names:
                     record["why"] = why
+                elif where := self.agent_runs.git_starts(str(args_dict.get("command") or "")):
+                    record["why"] = f"Git can start a program here that {where} brings along. A yes holds for Git there until KVDeck ends."
+                    record["_git_in"] = where
         elif stays and tool_name == agent_runs.OUTPUT:
             reads = list(args_dict["holds text of"])
             record["why"] = agent_runs.until_it_ends(reads)
