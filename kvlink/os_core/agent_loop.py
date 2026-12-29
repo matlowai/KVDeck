@@ -1153,7 +1153,7 @@ class AgentLoop:
                             return
                         if ev_type == "content":
                             content_parts.append(str(ev.get("delta") or ""))
-                            ev = {**ev, "delta": notes.feed((for_person.quote if ev.get("quoted") else for_person.feed)(content_parts[-1]))}
+                            ev = {**ev, "delta": notes.feed((for_person.quote if ev.get("quoted") is True else for_person.feed)(content_parts[-1]))}
                             shown_parts.append(ev["delta"])
                             if for_person.ended_at is not None:  # the calls before it run, and their real results come next
                                 if ev["delta"]:

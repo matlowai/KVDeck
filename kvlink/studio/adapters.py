@@ -3727,7 +3727,7 @@ class HeliosAdapter:
                         read_alone = self._has_first_word(name)
                         yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
                     content_chunks += 1
-                    yield {"type": "content", "delta": ct, **({"quoted": True} if delta.get("quoted") else {})}
+                    yield {"type": "content", "delta": ct, **({"quoted": delta["quoted"]} if delta.get("quoted") else {})}
                 for tc_delta in delta.get("tool_calls") or []:
                     if not isinstance(tc_delta, dict):
                         continue
@@ -4588,7 +4588,7 @@ class OpenAIFallbackAdapter:
                         first_t = time.perf_counter()
                         yield {"type": "ttft", "ttft_ms": round((first_t - t0) * 1000.0, 2)}
                     content_chunks += 1
-                    yield {"type": "content", "delta": ct, **({"quoted": True} if delta.get("quoted") else {})}
+                    yield {"type": "content", "delta": ct, **({"quoted": delta["quoted"]} if delta.get("quoted") else {})}
                 for tc_delta in delta.get("tool_calls") or []:
                     if not isinstance(tc_delta, dict):
                         continue

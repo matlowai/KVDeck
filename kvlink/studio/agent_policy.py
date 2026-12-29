@@ -1077,9 +1077,9 @@ class KVOSPolicy:
         if cleaned:
             self.round_trace.append(kept_texts.written(f"Assistant: {cleaned[:600]}", self.had, now=self.now))
 
-    def record_assistant_turn(self, reply: str, calls: Sequence[Mapping[str, Any]]) -> list[str]:
-        """Record a structured multi-turn assistant message with native `tool_calls` in `session_tail`."""
-        cleaned = written_calls.read_reply(reply)[2].strip()
+    def record_assistant_turn(self, reply: str, calls: Sequence[Mapping[str, Any]], reader: Optional[written_calls.WrittenCalls] = None) -> list[str]:
+        """Record a structured multi-turn assistant message with native `tool_calls` in `session_tail`. `reader`: has read this reply."""
+        cleaned = (reader or written_calls.WrittenCalls()).words_of(reply)
         if cleaned:
             self.round_trace.append(kept_texts.written(f"Assistant: {cleaned[:600]}", self.had, now=self.now))
         if not self._freeze_h_bus_mid_turn:
@@ -2612,14 +2612,14 @@ def _more_than(first: str, second: str, half: bool = False, ran: bool = False) -
     return "" if same else second
 
 
-def _without_calls(reply: str) -> str:
-    at = written_calls.without_code(reply).find("<tool_call")
+def _without_calls(reply: str, reader: Optional[written_calls.WrittenCalls] = None) -> str:
+    at = written_calls.without_code(reader.as_read(reply) if reader else reply).find("<tool_call")
     return (reply if at < 0 else reply[:at]).strip()
 
 
-def _on_the_way(said: Sequence[str], last: str) -> str:
+def _on_the_way(said: Sequence[str], last: str, reader: Optional[written_calls.WrittenCalls] = None) -> str:
     """What a run that did not come to its end has told: before the tools of each round, and what it was writing when it ended."""
-    last = _without_calls(last)
+    last = _without_calls(last, reader)
     return "\n\n".join([*said, *([last] if last and last not in said[-1:] else [])])
 
 
@@ -2816,7 +2816,7 @@ class CodingAgentRunner:
         end = f"(An error ended this run: {words.rstrip('.')}.{stay} Say \"go on\" and it goes on from here.)"
         if self.toolbox.stashes.left():
             end += f"\n\n{self.toolbox.stashes.for_the_person()}"
-        said = _on_the_way(so_far.get("said") or (), _more_than(so_far.get("there") or "", "".join(so_far.get("content") or ()), half=True, ran=so_far.get("ran", False)))
+        said = _on_the_way(so_far.get("said") or (), _more_than(so_far.get("there") or "", "".join(so_far.get("content") or ()), half=True, ran=so_far.get("ran", False)), so_far.get("reader"))
         rounds, gen = list(so_far.get("round_timings") or ()), list(so_far.get("gen") or ())
         return {
             "ok": False, "broke_off": words, "final_text": "\n\n".join(filter(None, [*(so_far.get("answered") or ()), said, end])),
@@ -3226,6 +3226,7 @@ class CodingAgentRunner:
             asked_at = len(tool_events) if may_stand else asked_at
             self.so_far["content"], self.so_far["there"], self.so_far["ran"] = content_parts, (there := may_stand or there), len(tool_events) > asked_at
             reader = written_calls.WrittenCalls(tool_names.__contains__, written_calls.declared_types(tool_specs), "once_more" if asked_again else "", ends_behind_a_call=True)
+            self.so_far["reader"] = reader
             shown_parts: list[str] = []
             untold: list[str] = []  # of a reply behind `there`, until it is known whether it says something else
             native_tool_calls: list[dict[str, Any]] = []
@@ -3472,7 +3473,7 @@ class CodingAgentRunner:
 
             call_ids: list[str] = []
             if hasattr(self.policy, "record_assistant_turn"):
-                call_ids = self.policy.record_assistant_turn(kept_reply, calls)
+                call_ids = self.policy.record_assistant_turn(kept_reply, calls, reader)
             else:
                 self.policy.record_assistant_reply(kept_reply)
             if self.shadow is not None:
@@ -3533,7 +3534,7 @@ class CodingAgentRunner:
                     break
                 consecutive_cutoffs = refused_in_a_row = 0
                 may_go_on = (self.max_rounds is None or round_idx < self.max_rounds) and not expired()
-                if may_go_on and tool_names and not asked_to_do_it and written_calls.no_answer_yet(reply, tool_names.__contains__, user_prompt):
+                if may_go_on and tool_names and not asked_to_do_it and written_calls.no_answer_yet(reply, tool_names.__contains__, user_prompt, reader.only_shown):
                     asked_to_do_it = True  # once in a run
                     yield ("tool_parse_error", {"round": round_idx, "errors": [written_calls.NOT_DONE], "will_retry": True})
                     self._note(self._meant_or_not(written_calls.NOT_DONE))
@@ -3565,7 +3566,7 @@ class CodingAgentRunner:
             if parse_errors:
                 self.policy.record_parse_errors(parse_errors)
                 yield ("tool_parse_error", {"round": round_idx, "errors": parse_errors})
-            words = more if there else _without_calls(reply)
+            words = more if there else _without_calls(reply, reader)
             if may_stand:  # it was no answer: a call has followed
                 answered.remove(may_stand)
                 said.append(may_stand)
@@ -3851,7 +3852,7 @@ class CodingAgentRunner:
             **getattr(self.policy, "asked_file", {}),
         }
         if self._aborted:  # what was written so far stays, but no half tool call
-            receipt["final_text"] = _on_the_way(said, final_text)
+            receipt["final_text"] = _on_the_way(said, final_text, self.so_far.get("reader"))
         if answered:
             receipt["final_text"] = "\n\n".join(filter(str.strip, [*answered, receipt["final_text"]]))
         if in_stash := box.stashes.left():

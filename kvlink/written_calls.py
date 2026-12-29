@@ -28,6 +28,7 @@ from __future__ import annotations
 import ast
 import itertools
 import json
+import os
 import re
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
@@ -261,6 +262,7 @@ class WrittenCalls:
         self.ended_at: Optional[int] = None  # characters of the answer up to there
         self._own, self._own_forms = _OwnForms(known) if known and own_forms else None, own_forms
         self._quotes: list[str] = []
+        self._not_read = 0  # characters in them
         self._put_back: Iterator[str] = iter(())
         self.calls: list[dict[str, Any]] = []
         self.errors: list[str] = []
@@ -275,16 +277,29 @@ class WrittenCalls:
         self._braces: Optional[tuple[int, int, int, bool, bool]] = None
 
     def quote(self, text: str) -> str:
-        """`feed` for a call that a server has read out of a quotation (`studio.quoted_calls`): it is only shown, and nobody reads it."""
+        """`feed` for text that is only shown, and nobody reads it: a call that a server has read out of a quotation, or a whole reply whose
+        server says that no call is in its text (`studio.quoted_calls`)."""
         self._quotes.append(text)
+        self._not_read += len(text)
         self._put_back = itertools.chain(self._put_back, text)
         return self.feed(_QUOTED * len(text))
 
     def as_read(self, reply: str) -> str:
         """A reply for whoever looks for calls in it after this reader: as long as it is, without the letters of what was quoted."""
+        if self.only_shown:
+            return _QUOTED * len(reply)
         for text in self._quotes:
             reply = reply.replace(text, _QUOTED * len(text))
         return reply
+
+    @property
+    def only_shown(self) -> bool:
+        """Nothing in this reply is for a reader: its server has given out the calls."""
+        return 0 < self._not_read == self._fed
+
+    def words_of(self, reply: str) -> str:
+        """A reply without the calls in it."""
+        return (reply if self.only_shown else read_reply(reply)[2]).strip()
 
     def _with_quotes(self, shown: str) -> str:
         return "".join(next(self._put_back, c) if c == _QUOTED else c for c in shown) if self._quotes else shown
@@ -880,9 +895,22 @@ def only_said(text: str, asked: str = "", runs: bool = False) -> bool:
     return len(said.split()) <= SHORT_ANSWER and does_it_now(said, runs) and not _ONLY_TELL.search(asked)
 
 
-def no_answer_yet(text: str, known: Callable[[str], bool], asked: str = "") -> bool:
+def _made_as_text(text: str, known: Callable[[str], bool]) -> bool:
+    """It says that it does something now, and ends with a call as text."""
+    calls, errors, shown = read_reply(text, known)
+    front = os.path.commonprefix((text, shown))
+    ends = not re.sub(r"</?[^<>]*>?", "", shown[len(front) :]).strip()
+    return bool(calls or errors) and ends and does_it_now(front, True, True)
+
+
+def no_answer_yet(text: str, known: Callable[[str], bool], asked: str = "", only_shown: bool = False) -> bool:
     """The same for a coding agent. It can also hold the command as text under the name of the tool. Seen on December 28, 2026: a run ended so
-    after nine seconds, with nothing done. It is asked once whether it meant a call."""
+    after nine seconds, with nothing done. It is asked once whether it meant a call.
+
+    `only_shown`: nobody reads calls out of this text (`WrittenCalls.only_shown`), so one that the model meant can stand at its end. Seen in 3 of 13,167
+    replies of Qwen4, each the first of its run: `<invoke name=...>` behind "I'll start by ...". It does not run, but the model is asked too."""
+    if only_shown and _made_as_text(text, known):
+        return not _ONLY_TELL.search(asked)
     block = _A_SHELL_BLOCK.search(text) if known("run_command") else None
     if block and does_it_now(text[: block.start()].rstrip().rpartition("\n")[2], True, True):
         return not _ONLY_TELL.search(asked)

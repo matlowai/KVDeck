@@ -38,6 +38,7 @@ class ChatStream:
 
     `says_quiet`: `QUIET` comes for every line of the server that holds nothing. Flare writes one after 15 seconds without an event.
     `own_channel`: the model does not write its tool calls into its text. All other servers find them there, and also quoted ones (`quoted_calls`).
+    A server can say of a reply that nothing in its text is a call (`quoted_calls.BY_TOKEN`): then all of the text is marked for the readers.
     """
 
     def __init__(self, answer: Any, again: Optional[Callable[[], ContextManager[Any]]] = None, says_quiet: bool = False, own_channel: bool = False) -> None:
@@ -45,7 +46,7 @@ class ChatStream:
         self._finished = False  # the server named a reason for the end, and a good one
         self._ended = self._gave_up = self._usage_last = False
         self._usages = 0
-        self._wrote = self._answered = False
+        self._wrote = self._answered = self._by_token = False
         self._error: Any = None  # what the server said
         self._lost = ""
 
@@ -69,7 +70,8 @@ class ChatStream:
             self._lost = LOST
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
-        return self._whole() if self._own_channel else quoted_calls.as_text(self._whole())
+        for event in self._whole() if self._own_channel else quoted_calls.as_text(self._whole()):
+            yield quoted_calls.no_call_in(event) if self._by_token else event
 
     def _whole(self) -> Iterator[dict[str, Any]]:
         yield from self._events()
@@ -121,6 +123,7 @@ class ChatStream:
         if refused_call(event) is None:  # that one is the model's mistake
             error = event.get("error") or (event if kind == "error" or event.get("object") == "error" else None)
             self._error = self._error or error
+        self._by_token = self._by_token or event.get(quoted_calls.BY_TOKEN) is True
         choices = event.get("choices") or []
         self._usage_last = bool(event.get("usage"))
         self._usages += self._usage_last

@@ -14,6 +14,11 @@ line, or elsewhere with anything at all. The text waits for that long. Text behi
 had any, but other models note something and then answer.
 
 A server can also find a call in the thinking, which it ends there. So right behind thinking the same counts for the thinking, without the second rule.
+
+A call that is quoted as plain text looks like a real one, and only the server knows better: Qwen4 begins its own calls with a single token (all of 14,923) and
+writes the ones that it quotes in letters (all of 329). Our build of Flare goes by that and says so in the reply (`BY_TOKEN`). Then
+Studio's coding agent reads no call out of its text. The older agent of `kvdeck chat`'s window goes on reading: it describes the form of a call in its prompt,
+and Qwen4 copies that in letters also when it means the call (in all of 16 runs, December 28, 2026).
 """
 from __future__ import annotations
 
@@ -25,6 +30,8 @@ from typing import Any, Iterable, Iterator, Mapping, Optional, Sequence
 from kvlink.untagged_calls import _FENCE, _INDENTED, _TICKS, InCode
 
 Event = dict[str, Any]
+BY_TOKEN = "kvlink_calls_by_token"  # in the first event of a reply: the server went by the token, and took nothing in the text for a call
+ALL = "all"  # the mark `quoted` on the text of such a reply. On a call that was put back it is True
 _FRONT = re.compile(r"[ \t>]*")
 _BEGINS = re.compile(rf"[ \t>]*(?:{_FENCE.pattern})?")  # also behind the ``` itself: the server has kept the end of that line for itself
 _BARE = re.compile(r"[ \t]*(?:`{3,}|~{3,})[ \t]*\r?")  # the end of a block, or the beginning of one inside it
@@ -50,6 +57,13 @@ def as_text(events: Iterable[Event]) -> Iterator[Event]:
         yield {**event, "choices": [{**choice, "delta": rest, "finish_reason": reason}]}
         yield from out
     yield from reply.end()
+
+
+def no_call_in(event: Event) -> Event:
+    """This event of a reply that says `BY_TOKEN`, with its text marked."""
+    first, *others = event.get("choices") or [{}]
+    delta = first.get("delta") or {}
+    return event if not delta.get("content") or delta.get("quoted") else {**event, "choices": [{**first, "delta": {**delta, "quoted": ALL}}, *others]}
 
 
 class _Reply:
