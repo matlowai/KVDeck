@@ -432,6 +432,12 @@ def test_a_server_that_is_away_is_said_to_be_away(ws: Path, texts: Texts, monkey
     assert re.search(r"> \d+  m  \(http", before) and "does not answer now" not in before and "does not answer now" in after and "answers now" not in after.replace("(> answers now)", "")
 
 
+def test_after_a_no_to_a_change_the_window_speaks_of_the_no_and_not_of_a_rule(ws: Path, texts: Texts) -> None:  # noqa: F811
+    texts.says = [call("write_file", path=".vscode/settings.json", content="{}\n"), "Done."]
+    said = window(ws, texts, "Go", "n")
+    assert "write: you said no, so it was not changed" in said and "KVDeck keeps this file" not in said and not (ws / ".vscode/settings.json").exists()
+
+
 def test_errors_are_said_to_the_person_in_one_line(ws: Path, texts: Texts) -> None:  # noqa: F811
     texts.says = [call("read_file", path=".env"), call("edit_file", path="calc.py", old_text="    return a -  b", new_text="x"), "Done."]
     said = window(ws, texts, "Go")

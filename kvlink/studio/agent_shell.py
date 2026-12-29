@@ -39,6 +39,7 @@ SPEC = {
         "required": [],
     },
 }
+UNPAGED = {"GIT_PAGER": "cat", "PAGER": "cat"}  # nobody turns pages in the agent's own shell, and Git takes the program for it from the settings of the project
 _SIGNS = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|\[[0-?]*[ -/]*[@-~]|[ -/]*[0-~])|[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f]")
 _VALUE = r"([A-Za-z_]\w*)=((?:\"[^\"]*\"|'[^']*'|\$\([^)]*\)|\$(?!\()|[^\s;&|\"'$])*)"
 _SET = re.compile(rf"(?:^|[;&|\n]\s*)(?:export\s+|declare\s+(?:-\w+\s+)*)?({_VALUE}(?:[ \t]+{_VALUE})*)[ \t]*(?=$|[;&|\n#])")  # not `A=1 make`: that holds for `make` only
@@ -294,7 +295,7 @@ def _use(box: CodingToolbox, line: str, key: str, name: str, wait: float, close:
     if t is None and not line:
         raise No("No terminal of yours is open. If you had one, it has ended. Type a line, then you get one.")
     if t is None:
-        t = k.terminals.open(by=who, owner=me, env=_scrubbed_shell_env(k.workspace_root), cols=120, rows=30)
+        t = k.terminals.open(by=who, owner=me, env={**_scrubbed_shell_env(k.workspace_root), **UNPAGED}, cols=120, rows=30)
         ordinary_harm.started(t.proc.pid)
         k.emit("state_sync", {"reason": "agent_terminal", "name": t.name, "by": who})
         t.run = box.run.id if box.run is not None and not box.run.on_right_of else ""

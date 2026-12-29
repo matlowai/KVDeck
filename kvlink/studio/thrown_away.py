@@ -141,7 +141,7 @@ class ThrownAway:
             got = git_safe.run(root, "cat-file", "blob", f"HEAD:./{name}", timeout=5)
             commit = got.stdout if got.returncode == 0 else None
             now = self._now(name)
-            if _lines(now) != _lines(commit) or now is None and commit is not None:
+            if _lines(now) != _lines(commit) or _lines(now) is None and now != commit or now is None and commit is not None:
                 continue  # it does not stand as in the commit, so this was something else
             lines = _gone(before[name], commit)
             if lines == "":

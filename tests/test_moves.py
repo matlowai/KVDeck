@@ -385,6 +385,47 @@ def test_an_answer_that_is_damaged_is_read_as_far_as_it_goes() -> None:
 # --- the page: files that are moved away ---
 
 
+def test_what_is_still_worth_a_try_after_a_refusal() -> None:
+    there = {h: {"vram_bytes": size} for h, size in (("a", 9), ("b", 5), ("c", 5), ("d", 2))}
+    assert moves.still_to_try(["a", "b"], [["c"], ["d"]], there) == [["a"], ["b"], ["c"], ["d"]]
+    assert moves.still_to_try(["b"], [["a", "d"], ["c"]], there) == [["d"]]  # as large as the refused one, or larger: no
+    assert moves.still_to_try(["b"], [["d"]], {}) == [] == moves.still_to_try(["x"], [["d"]], there) == moves.still_to_try([], [], there)
+
+
+@pytest.mark.parametrize("who", ["page", "terminal"])
+def test_the_batches_behind_a_refused_one_are_asked_for_too(page: Any, who: str) -> None:
+    """The first dozen had no room together. The files behind it were never asked for: they left the card as text and had to be read again."""
+    from types import SimpleNamespace
+
+    from kvlink.os_core.card_room import CardRoom
+
+    handles, asked = [f"h{i}" for i in range(30)], []
+    there = {h: {"tier": "vram", "vram_bytes": 500 if h == "h3" else 100, "ram_bytes": 0} for h in handles}
+
+    def park(part: list[str], strip: bool = True) -> dict[str, Any]:
+        asked.append(list(part))
+        if ok := part != handles[:12] and part != ["h3"]:
+            for h in part:
+                there[h] = {"tier": "ram", "vram_bytes": 0, "ram_bytes": 100}
+        return {"ok": ok, "there": {h: dict(row) for h, row in there.items()}, "where": {}, "one_by_one": not ok, "whole": True}
+
+    if who == "page":
+        k = page()
+        was, k._active_helios_ids = k._active_helios_ids, {h: h for h in handles}
+        k.active_bricks = [{"id": h, "file": f"{h}.md", "tier": "T1", "content": h, "tokens": 64, "residency": "VRAM_ACTIVE"} for h in handles]
+        k._put_aside(SimpleNamespace(park_bricks=park, let_go=lambda *a, **kw: None), list(k.active_bricks))
+        k.active_bricks, k._active_helios_ids = [], was
+    else:
+        gone: list[str] = []
+        rt = SimpleNamespace(adapter=SimpleNamespace(park_bricks=park), _handles={h: h for h in handles}, _mounted=list(handles), _vram_handles=set(handles), _ram_handles=set(),
+                             _ram_warm=set(), _stripped_handles=set(), _evict_exact_handle_safe=lambda h, for_room=False: gone.append(h), extensions=SimpleNamespace(emit=lambda *a: None))
+        room = CardRoom(rt)
+        room._put_aside(list(handles))
+        assert gone == ["h3"]
+    assert asked == [handles[:12], *([h] for h in handles[:12]), handles[12:24], handles[24:]]
+    assert [h for h, row in there.items() if row["tier"] == "vram"] == ["h3"]
+
+
 def test_a_file_that_was_refused_stays_in_the_deck(page: Any) -> None:
     k = page()
     k.flare.ram, k.flare.says = 2 * FILE, 9 * FILE  # the memory was taken by somebody after the server had been asked for its room

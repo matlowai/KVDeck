@@ -42,7 +42,7 @@ from kvlink.chimera import (
 from kvlink.chimera import voice_takes
 from kvlink.os_core.lcars_watchdog import LCARSWatchdog
 from kvlink.web_server import WebServer
-from kvlink.studio import cloud_chat, definitions, first_place, going_on, loading, old_answers, second_look, second_try, servers, stopping, talks, terminals, text_search
+from kvlink.studio import cloud_chat, definitions, first_place, going_on, loading, old_answers, other_name, second_look, second_try, servers, stopping, talks, terminals, text_search
 from kvlink.studio.adapters import HeliosAdapter, OpenAIFallbackAdapter
 from kvlink.studio.agent_policy import CONTEXT_COMPACT_HIGH_WATER, DEFAULT_CODING_MAX_TOKENS, KVOS_CONTEXT_WINDOW
 from kvlink.studio.llama_adapter import LlamaCppAdapter
@@ -925,6 +925,14 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         expected_port = self.server.server_address[1]
         ok, reason = self.kernel.guardrails.verify_host_header(dict(self.headers.items()), expected_port=expected_port)
         if not ok:
+            if self.command == "GET" and "text/html" in (self.headers.get("Accept") or "") and self.headers.get("Host"):  # a person with a browser, not a program
+                raw = other_name.page(str(self.headers.get("Host")), expected_port).encode()
+                self.send_response(403)
+                for name, value in (("Content-Type", "text/html; charset=utf-8"), ("Content-Length", str(len(raw))), ("Cache-Control", "no-store"), ("X-Frame-Options", "DENY")):
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(raw)
+                return False
             self.send_json(403, {"error": reason, "code": "INVALID_HOST_HEADER"})
             return False
         return True
@@ -5087,7 +5095,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
-            self.send_json(200, self.kernel.agent_runs.ask_again(str(body.get("run_id") or "")))
+            self.send_json(200, self.kernel.agent_runs.ask_again(str(body.get("run_id") or ""), body.get("reading") is True))
             return
 
         if path == "/api/studio/agent/abort":
@@ -6134,14 +6142,16 @@ def adapter_for(backend: str, wait_s: float = 2.5) -> str:
     return "openai"
 
 
-def started_text(at: str, project: Any, backend: Any, health: Mapping[str, Any], adapter: Optional[str] = None, voice: str = "off") -> str:
-    """What the person reads in the terminal when Studio is up."""
+def started_text(at: str, project: Any, backend: Any, health: Mapping[str, Any], adapter: Optional[str] = None, voice: str = "off", allowed: Sequence[str] = ()) -> str:
+    """What the person reads in the terminal when Studio is up. `allowed`: the names of --allow-host."""
     server = f"{backend}, {health.get('model_id') or 'its model has no name'}" if health.get("live") else f"{backend} does not answer yet"
     lines = [f"KVDeck Studio running at {at}/", f"  Open in your browser: {at}/v2/", f"  Project: {project}", f"  Model server: {server}"]
     if adapter and adapter != "helios":  # the usual one
         lines.append(f"  Kind of server (--adapter): {adapter}")
     if voice not in ("off", "loopback_echo"):  # nothing that speaks is connected
         lines.append(f"  Voice: {voice}")
+    if urllib.parse.urlsplit(at).hostname not in ("127.0.0.1", "localhost", "::1") and not allowed:
+        lines.append("  From a phone or another computer: start it with --allow-host too, and the name or address that you type there")
     return "\n".join(lines)
 
 
@@ -6270,7 +6280,7 @@ def main() -> None:
     srv.kernel.terminals.from_elsewhere = args.terminal_from_other_computers
     srv.pilots.leave_note(args.host, args.port or srv.server_address[1])
     h = srv.kernel.adapter.health()
-    print(started_text(f"http://{args.host}:{args.port or srv.server_address[1]}", srv.kernel.workspace_root, args.backend, h, args.adapter, srv.chimera.mode), flush=True)
+    print(started_text(f"http://{args.host}:{args.port or srv.server_address[1]}", srv.kernel.workspace_root, args.backend, h, args.adapter, srv.chimera.mode, args.allow_host or ()), flush=True)
     if h.get("live") and servers.here(args.backend):  # so KVDeck knows how it was started, also if the list is never opened
         srv.kernel.servers.ask(args.backend)
     if line := nobody_answers(h, args.backend, srv.kernel.servers.can_be_loaded()):

@@ -247,7 +247,7 @@ function renderApprovalsChrome() {
         throw err;
       }
     },
-    askAgain: (runId) => api.askAgain(runId).then(() => refreshLightState()),
+    askAgain: (runId, reading) => api.askAgain(runId, reading).then(() => refreshLightState()),
   });
 }
 

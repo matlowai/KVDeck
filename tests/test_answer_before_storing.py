@@ -301,6 +301,10 @@ def test_a_single_question_stores_nothing_for_a_next_one(tmp_path, monkeypatch) 
     try:
         agent.kernel.store_when_quiet()
         assert agent.kernel._to_store is None and agent.kernel._front_timer is None
+        ahead: list[int] = []
+        monkeypatch.setattr(agent.kernel.read_ahead, "go", lambda: ahead.append(1))
+        agent.kernel._refresh_when_idle()
+        assert not ahead  # and nothing is read ahead for it
         window = StudioAgent(k.workspace_root, k.adapter, keep=False, person=True)
         try:
             window.kernel.store_when_quiet()
@@ -334,3 +338,90 @@ def test_storing_and_undo_do_not_wait_for_each_other(k) -> None:
     for t, _ in both:
         t.join(5)
     assert [len(out) for _, out in both] == [1, 1] and len({out[0]["helios_brick_id"] for _, out in both}) == 1
+
+
+def test_a_note_and_a_renamed_file_do_not_wait_for_each_other(k) -> None:
+    """"Resolved" held the lock of the notes and wanted the kernel's for the undo list. Notes that follow a renamed file take both the other way round."""
+    (k.workspace_root / "noted.md").write_text("one\n")
+    note = k.add_comment("noted.md", "look at this", actor="human")
+    note = note.get("comment", note)["id"]
+    writing, write = threading.Event(), k._write_sidecar_comments_unlocked
+
+    def slowly(*a: Any) -> None:
+        writing.set()
+        time.sleep(0.2)
+        write(*a)
+
+    k._write_sidecar_comments_unlocked = slowly
+
+    def follow() -> list[Any]:
+        assert writing.wait(5)
+        with k._lock:
+            return [k._move_comments("noted.md", "later.md")]
+
+    both = [in_a_thread(lambda: [k.resolve_comment(note)["ok"]]), in_a_thread(follow)]
+    for t, _ in both:
+        t.join(5)
+    assert [len(out) for _, out in both] == [1, 1]
+    assert [(c["path"], c["resolved"]) for c in k.list_comments(actor="human")] == [("later.md", True)]
+
+
+def free_while(k: StudioKernel, what: Any) -> list[bool]:
+    """Whether another thread gets the kernel's lock, as each request of the page needs it, each time that `what` has something stored."""
+    free: list[bool] = []
+
+    def look() -> list[Any]:
+        got = k._lock.acquire(timeout=0.5)
+        if got:
+            k._lock.release()
+        return [got]
+
+    def sync(*_: Any, **__: Any) -> dict[str, Any]:
+        t, out = in_a_thread(look)
+        t.join(5)
+        free.extend(out)
+        return {"ok": True}
+
+    k.sync_kv = sync
+    what()
+    return free
+
+
+def test_the_page_does_not_wait_while_the_server_reads(k) -> None:
+    from test_second_try import call, model, turn
+
+    (k.workspace_root / "calm.py").write_text("def calm():\n    return 1\n")
+    k.mount_file("calm.py")
+    model(k, call("write_file", path="calm.py", content="def calm():\n    return 2\n"), "Done.")
+    turn(k)
+    run = k.agent_runs._newest()
+    assert (shown := free_while(k, lambda: k.agent_runs.undo(run))) and all(shown)
+    assert (k.workspace_root / "calm.py").read_text() == "def calm():\n    return 1\n"
+    model(k, call("write_file", path="calm.py", content="def calm():\n    return 3\n"), "Done.")
+    turn(k)
+    assert (shown := free_while(k, lambda: k.agent_runs.undo_files(["calm.py"]))) and all(shown)  # "Undo all" and the button of one file
+    brick = next(b["id"] for b in k.active_bricks if b.get("file") == "calm.py")
+    k.evict_brick(brick)
+    assert (shown := free_while(k, lambda: k.mount_entity(brick))) and all(shown)
+    assert any(b["id"] == brick for b in k.active_bricks)
+
+
+def test_what_the_person_unloads_while_an_undo_goes_on_stays_a_step(k) -> None:
+    from test_second_try import call, model, turn
+
+    for name in ("mine.py", "calm.py"):
+        (k.workspace_root / name).write_text("x = 1\n")
+        k.mount_file(name)
+    model(k, call("write_file", path="fresh.py", content="y = 1\n"), "Done.")
+    turn(k)
+    k.mount_file("fresh.py")
+    evict = k.evict_brick
+
+    def meanwhile(brick: str) -> Any:
+        k.evict_brick = evict
+        evict("mine.py")
+        return evict(brick)
+
+    k.evict_brick = meanwhile
+    assert k.agent_runs.undo(k.agent_runs._newest())["ok"] and not (k.workspace_root / "fresh.py").exists()
+    assert [e["label"] for e in k.undo_stack if e["kind"] == "kv_evict"] == ["Evicted mine.py"]

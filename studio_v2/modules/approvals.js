@@ -1,7 +1,7 @@
 /**
- * Questions of an agent, and the line that stands while a "Yes for this run" holds. Used by both pages of Studio.
+ * Questions of an agent, and the lines that stand while a "Yes for this run" or a yes to read hidden files holds. Used by both pages of Studio.
  *
- * `answer(question, { approved, forRun })` and `askAgain(runId)` send what was clicked; if they fail the buttons can be pressed again.
+ * `answer(question, { approved, forRun })` and `askAgain(runId, reading)` send what was clicked; if they fail the buttons can be pressed again.
  */
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -19,13 +19,15 @@ export function questionText(a) {
   return { title: `Approval required: ${tool}`, body: JSON.stringify(args, null, 2) };
 }
 
+const named = (names) => (names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more hidden files` : names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]);
+
 export function approvalsHtml(pending, yes = []) {
   const button = (a, what, label, cls) =>
     `<button type="button" class="btn ${cls}" style="${TOUCH}" data-apr="${what}" data-apr-id="${esc(a.id || a.approval_id)}">${label}</button>`;
   const standing = yes.map((r) => `
     <div class="approval-card subcard" style="margin:8px 16px;display:flex;flex-direction:row;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;">
-      <span role="status" style="flex:1 1 160px;">Commands of this run need no yes${r.commands ? ` (${r.commands} so far)` : ""}.</span>
-      <button type="button" class="btn btn-secondary" style="${TOUCH}" data-apr-again="${esc(r.run_id)}">Ask again</button>
+      <span role="status" style="flex:1 1 160px;">${r.reads ? `The model may read ${esc(named(r.reads))} until this answer ends.` : `Commands of this run need no yes${r.commands ? ` (${r.commands} so far)` : ""}.`}</span>
+      <button type="button" class="btn btn-secondary" style="${TOUCH}" data-apr-again="${esc(r.run_id)}"${r.reads ? " data-apr-reading" : ""}>Ask again</button>
     </div>`);
   const from = {};
   for (const a of pending) if (a.asks?.from) (from[a.asks.from] ||= []).push(a);
@@ -72,7 +74,7 @@ export function renderApprovals(host, { pending = [], yes = [], hidden = "is-hid
     // What gives an agent from outside something is a press of the person, not of a script in the page.
     on(btn, () => answer(a, { approved: how === "yes" || how === "run", forRun: how === "run" || how === "none" }), (ev) => how.startsWith("no") || !a?.asks || ev?.isTrusted !== false);
   });
-  host.querySelectorAll("[data-apr-again]").forEach((btn) => on(btn, () => askAgain(btn.dataset.aprAgain)));
+  host.querySelectorAll("[data-apr-again]").forEach((btn) => on(btn, () => askAgain(btn.dataset.aprAgain, "aprReading" in btn.dataset)));
   if (here?.apr) [...host.querySelectorAll("[data-apr]")].find((b) => b.dataset.apr === here.apr && b.dataset.aprId === here.aprId)?.focus();
   else if (here?.aprAgain) host.querySelector("[data-apr-again]")?.focus();
 }

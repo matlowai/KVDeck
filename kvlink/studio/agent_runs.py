@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from kvlink import git_safe
-from kvlink.folder_walk import walk_place
+from kvlink.folder_walk import in_built, walk_place
 from kvlink.host_memory import total_ram_gib
 from kvlink.project_python import surroundings
 from kvlink.shown_name import shown_name
@@ -82,7 +82,7 @@ class Texts:
         """Before a command. Only files that changed since the last one are read, the small ones first."""
         kept = {f: k for f, k in self._kept.items() if picture.whole.get(f) == k[0]}
         used, until, most = sum(len(k[1]) for k in kept.values()), time.monotonic() + _READ_S, _room()
-        for name in sorted((f for f in picture if f in picture.whole and f not in kept), key=lambda f: picture[f][1]):
+        for name in sorted((f for f in picture if f in picture.whole and f not in kept), key=lambda f: (in_built(f), picture[f][1])):  # and what is often made anew behind the rest
             size = picture[name][1]
             if used + size > most or time.monotonic() > until:
                 break
@@ -106,8 +106,8 @@ class Texts:
         return any(len(k[1]) == size and second_try._mark(k[1]) == mark for f, k in self._kept.items() if f not in but)
 
     def shown(self, text: str, but: Collection[str]) -> bool:
-        """Whether this stands in a file that models may see. `but`: files that do not count."""
-        return any(text.encode() in k[1] for f, k in self._kept.items() if f not in but)
+        """Whether this stands in a file that models may see. `but`: files that do not count. Nor does what a bundler made: it writes keys of a hidden file into it."""
+        return any(text.encode() in k[1] for f, k in self._kept.items() if f not in but and not in_built(f))
 
 
 def whole(st: os.stat_result) -> tuple[int, ...]:
@@ -285,7 +285,16 @@ class AgentRuns:
         """Whether commands of this run need no question now. The setting counts at once."""
         return run.yes and not (run.auto and self.kernel.config_store.get("agent_commands") != "auto")
 
-    def ask_again(self, run_id: str = "") -> dict[str, Any]:
+    def ask_again(self, run_id: str = "", reading: bool = False) -> dict[str, Any]:
+        """`reading`: only the yes to read hidden files ends. The one to commands goes on, also where the setting gave it."""
+        if reading:
+            with self.kernel._lock:
+                for run in self._now.values():
+                    if run_id in ("", run.id):
+                        run.may_read = frozenset()
+            self.kernel.guardrails.record_audit("approval_resolve", "human", COMMAND, "deny", "Yes to read hidden files taken back")
+            self.kernel.emit("state_sync", {"reason": "agent_run_asks_again", "run_id": run_id})
+            return {"ok": True}
         with self.kernel._lock:
             asked = [run for run in self._now.values() if run_id in ("", run.id)]
             for run in asked:
@@ -298,8 +307,12 @@ class AgentRuns:
         return {"ok": True}
 
     def yes_now(self) -> list[dict[str, Any]]:
+        """For the page: each yes of the person that holds now. With `reads`: the hidden files that the model may read until the run ends."""
+        rules = self.kernel.guardrails.rules_now() if any(r.may_read for r in list(self._now.values())) else ""  # not under our lock, see `let_read`
         with self.kernel._lock:
-            return [{"run_id": r.id, "thread_id": r.thread_id, "commands": r.covered} for r in self._now.values() if r.yes and not r.auto and not r.on_right_of]
+            runs = [r for r in self._now.values() if not r.on_right_of]
+            return [{"run_id": r.id, "thread_id": r.thread_id, "commands": r.covered} for r in runs if r.yes and not r.auto] + [
+                {"run_id": r.id, "thread_id": r.thread_id, "reads": [shown_name(n) for n in sorted(r.may_read)]} for r in runs if r.may_read and r.rules == rules]
 
     def covers(self, run: Optional[Run], command: str, own_shell: bool = False) -> bool:
         """Whether this command runs without a question: the person said yes for the run, or has the setting on auto, or it only looks.
@@ -424,7 +437,7 @@ class AgentRuns:
         def stands_open(lines: Collection[str]) -> set[str]:
             found = {t for t in lines if texts.shown(t, own)}
             left = set(lines) - found
-            return found | (in_last_commit(self.kernel.workspace_root, own - set(hidden), left) if left and own else set())
+            return found | (in_last_commit(self.kernel.workspace_root, {f for f in own - set(hidden) if not in_built(f)}, left) if left and own else set())
 
         return self._output.shown(output, sorted(hidden), stands_open, command, self._files, hides_keys, keys_out)
 
@@ -698,7 +711,7 @@ class AgentRuns:
                 groups.setdefault(waiting[f], set()).add(f)
             if not groups:
                 return {"ok": False, "code": "NOTHING", "error": "There is nothing to take back."}
-            all_said = [self.undo(runs, only) for runs, only in groups.items()]
+        all_said = [self.undo(runs, only) for runs, only in groups.items()]  # not under the lock, see `undo`
         ok = any(r["ok"] for r in all_said)
         text = " ".join(r.get("text") or r.get("error") or "" for r in all_said)
         return {"ok": ok, "text": text} if ok else {"ok": False, "code": all_said[0]["code"], "error": text}
@@ -829,6 +842,14 @@ class AgentRuns:
     def undo(self, run_id: str, only: Optional[Collection[str]] = None) -> dict[str, Any]:
         """Take back what this run did to the files. A file that somebody changed since, or in between, stays as it is and is named.
         `run_id`: see `_steps`. `only`: these files; without it all that the person has not kept."""
+        back: dict[str, Optional[bytes]] = {}
+        res = self._take_back(run_id, only, back)
+        if back:
+            self._show(back, "undo:agent_run")  # not under the lock: the loaded files are stored again, and the page would wait as long as the server reads
+        return res
+
+    def _take_back(self, run_id: str, only: Optional[Collection[str]], back: dict[str, Optional[bytes]]) -> dict[str, Any]:
+        """`undo`, without what the page and the loaded files show. `back` gets what stands in the files now."""
         from kvlink.studio.kernel import RevisionConflictError
 
         k = self.kernel
@@ -849,7 +870,7 @@ class AgentRuns:
                 closed = {f for f in files if f in broken or self._closed(f)}
             while True:
                 try:
-                    return self._undo(run_id, files, own_steps, command, closed, copies, large, unkept, why, rest)
+                    return self._undo(run_id, files, own_steps, command, closed, copies, large, unkept, why, back, rest)
                 except NotKept as e:  # without these, then. That can hold up others too
                     unkept, why = unkept | set(e.files), e.why
                 except RevisionConflictError as e:
@@ -860,8 +881,10 @@ class AgentRuns:
                     return {"ok": False, "code": "NOT_POSSIBLE", "error": f"A file could not be written ({e.strerror}). Nothing was taken back."}
 
     def _undo(self, run_id: str, files: dict[str, tuple[Optional[bytes], str, Optional[int]]], own_steps: list[dict[str, Any]], command: set[str],
-              closed: set[str], copies: set[str], large: set[str], unkept: set[str], why: str, rest: Collection[str] = ()) -> dict[str, Any]:
-        """`closed`, `copies`, `large`, `unkept`: files that stay, each for its reason. `rest`: files that nobody wants back."""
+              closed: set[str], copies: set[str], large: set[str], unkept: set[str], why: str, now_there: dict[str, Optional[bytes]],
+              rest: Collection[str] = ()) -> dict[str, Any]:
+        """`closed`, `copies`, `large`, `unkept`: files that stay, each for its reason. `rest`: files that nobody wants back.
+        `now_there` gets what it put into the files."""
         k = self.kernel
         kept_in = {e["id"]: {*(e.get("run_kept") or ())} for e in own_steps}
         undo = f"{run_id} {time.time_ns()}" if rest or any(kept_in.values()) else run_id  # a second Undo of the same run is one of its own, with its own "Bring it back"
@@ -918,7 +941,7 @@ class AgentRuns:
             for run, names in went.items():
                 self.told.back(run, names)
             self._offer(undo, text)
-        self._show(before, "undo:agent_run")
+        now_there.update(before)
         return {"ok": True, "text": text, "stays": stays}
 
     def stays_hidden(self, put: Mapping[str, Optional[bytes]], moved: Mapping[str, str]) -> None:
@@ -1106,8 +1129,8 @@ class AgentRuns:
         for brick in loaded:  # a file that the agent made is not kept as one that is missing
             with contextlib.suppress(Exception):
                 k.evict_brick(brick)
-        with k._lock:  # and that is no step of its own
-            k.undo_stack = [e for e in k.undo_stack if e["id"] in steps or e["kind"] != "kv_evict"]
+        with k._lock:  # and that is no step of its own. What the person has unloaded meanwhile is one
+            k.undo_stack = [e for e in k.undo_stack if e["id"] in steps or e["kind"] != "kv_evict" or not gone.intersection(e.get("files") or ())]
         self._keep()
         k.emit("state_sync", {"reason": reason})
 

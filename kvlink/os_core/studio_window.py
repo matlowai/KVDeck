@@ -189,6 +189,12 @@ class StudioWindow(StudioAgent):
                     elif ev["type"] == "tool_result" and (error := str(ev["result"].get("error") or "")):  # its words are for the model
                         if error.startswith("Human rejected"):
                             error = f"you {'stopped' if at_a_question else 'said no'}, so it was not run"
+                        elif "The person said no to this change" in error:
+                            error = "you said no, so it was not changed"
+                        elif "Nobody answered the question whether this may be written" in error:
+                            error = "nobody answered the question, so it was not changed"
+                        elif "nobody can be asked now" in error:
+                            error = "you stopped, so it was not changed" if at_a_question else "this needs your yes, and you could not be asked now, so it was not changed"
                         elif error.startswith("AccessDeniedByGuardrail"):
                             error = "KVDeck keeps this file from the agent: a rule of yours, or its own list of files with passwords (/settings)"
                         ev = {**ev, "result": {**ev["result"], "error": error.partition("\n")[0]}}

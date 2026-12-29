@@ -333,13 +333,13 @@ class StudioAgent:
         """What the project says to agents, as the older agent sends it: AGENTS.md and CLAUDE.md, also from the folders above. With the files that
         it is from, so that it is made again when the person cuts something out of one or hides it."""
         k = self.kernel
-        self._told_files: set[str] = set()
+        told: set[str] = set()  # not at `self` before it is whole: the reading ahead makes these notes in another thread, perhaps beside a question
         cuts = kept_texts.known(k)
 
         def text(path: Path) -> Optional[str]:
             said, rel = self._for_model(path)
             if rel:
-                self._told_files.add(rel)
+                told.add(rel)
             return said
 
         name = shown_name(k.workspace_root.name)
@@ -351,7 +351,8 @@ class StudioAgent:
             notes += "\n\n" + render_context_files_section(discover_context_files(k.workspace_root, hidden=k.guardrails.person_hides, cut_text=text))
         if skills:
             notes += "\n\n" + skills
-        files = frozenset({*self._told_files, *(s.rel_path for s in there)})
+        self._told_files = told
+        files = frozenset({*told, *(s.rel_path for s in there)})
         return kept_texts.Kept(notes, [kept_texts.Source(files, cuts), kept_texts.Source(files, None)])
 
     def deleted(self) -> str:

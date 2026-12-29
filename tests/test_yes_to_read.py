@@ -137,6 +137,61 @@ def typed(line: str) -> str:
     return call("terminal", type=line, wait=5)
 
 
+def test_the_page_shows_the_yes_and_can_take_it_back(p) -> None:
+    seen: list[Any] = []
+    look = lambda then: lambda: seen.append(p.get_state()["yesForRun"]) or then  # noqa: E731
+    back = lambda: seen.append(p.get_state()["yesForRun"]) or p.agent_runs.ask_again(seen[-1][0]["run_id"], reading=True) and sh("touch a")  # noqa: E731
+    who = played(p, look(sh("cat beta.py")), back, look(sh("cat beta.py")), look("Done."), say=said(True), mode="auto")[0]
+    of = [[r["reads"] for r in s] for s in seen]
+    assert of == [[], [["beta.py"]], [], [["beta.py"]]] and p.get_state()["yesForRun"] == []
+    assert who.commands() == ["cat beta.py", "cat beta.py"]  # `touch a` asks nothing: the setting on auto goes on
+    script = """const { approvalsHtml } = await import(process.env.ROOT + "/studio_v2/modules/approvals.js");
+      console.log(approvalsHtml([], [{ run_id: "r", commands: 2 }, { run_id: "r", reads: ["a<b.py", "c.py"] }]));"""
+    html = subprocess.run(["node", "--input-type=module", "-e", script], text=True, capture_output=True, timeout=60, env={**os.environ, "ROOT": str(ROOT)}).stdout
+    assert "Commands of this run need no yes (2 so far)." in html and "The model may read a&lt;b.py and c.py until this answer ends." in html
+    assert html.count("data-apr-again") == 2 and html.count("data-apr-reading") == 1
+    for page, client in (("studio/shell.js", "studio/studio-sdk.js"), ("studio_v2/app.js", "studio_v2/modules/api_client.js")):  # else the yes for commands would end too
+        assert "askAgain(runId, reading)" in (ROOT / page).read_text() and "{ run_id: runId, reading }" in (ROOT / client).read_text(), page
+    assert 'askAgain(btn.dataset.aprAgain, "aprReading" in btn.dataset)' in (ROOT / "studio_v2/modules/approvals.js").read_text()
+
+
+def test_the_line_goes_when_a_rule_has_changed(p) -> None:
+    seen: list[Any] = []
+
+    def look(then: Any) -> Any:
+        return lambda: seen.append([r["reads"] for r in p.get_state()["yesForRun"]]) or then
+
+    def stricter() -> str:
+        hides(p, "beta.py", "gamma.py", "old.py")
+        return look(sh("echo a"))()
+
+    played(p, sh("cat beta.py"), look(sh("echo a")), stricter, "Done.", say=said(True), mode="auto")
+    assert seen == [[["beta.py"]], []]
+
+
+def test_the_server_passes_on_which_yes_is_to_end(tmp_path: Path) -> None:
+    from http.client import HTTPConnection
+
+    from kvlink.studio.adapters import OpenAIFallbackAdapter
+    from kvlink.studio.server import create_server
+
+    (tmp_path / "ws").mkdir()
+    srv = create_server(port=0, workspace=tmp_path / "ws", state_dir=tmp_path / "state", adapter_override=OpenAIFallbackAdapter(base_url="http://127.0.0.1:9"), catalog_path=tmp_path / "c.db")
+    heard: list[Any] = []
+    srv.kernel.agent_runs.ask_again = lambda run="", reading=False: heard.append((run, reading)) or {"ok": True}  # type: ignore[method-assign]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        for body in ({"run_id": "r", "reading": True}, {"run_id": "r"}):
+            c = HTTPConnection("127.0.0.1", srv.server_address[1], timeout=20)
+            c.request("POST", "/api/studio/agent/ask_again", json.dumps(body), {"Content-Type": "application/json", "X-Studio-Human-Token": srv.kernel.guardrails.human_token})
+            assert c.getresponse().status == 200
+    finally:
+        srv.shutdown()
+        srv.kernel.close()
+        srv.server_close()
+    assert heard == [("r", True), ("r", False)]
+
+
 def test_a_yes_covers_a_list_of_what_is_allowed() -> None:
     may = [
         'cat X', 'head -20 X', 'sed -n 1,5p X', "sed -n '1,5p' X", 'grep def X', 'cat X app.py', 'cat b*.py', 'cat < X', 'cat X 2>/dev/null | head -5',

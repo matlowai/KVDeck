@@ -423,8 +423,8 @@ export const api = {
     return requestJson("/api/studio/kv/bring_back", { method: "POST", body: { files } });
   },
 
-  askAgain(runId) {
-    return requestJson("/api/studio/agent/ask_again", { method: "POST", body: { run_id: runId } });
+  askAgain(runId, reading = false) {
+    return requestJson("/api/studio/agent/ask_again", { method: "POST", body: { run_id: runId, reading } });
   },
 
   resolveApproval({ approvalId, callId = null, argsSha256 = null, approved = false, forRun = false } = {}) {

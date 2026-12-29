@@ -262,6 +262,7 @@ class _Picture(dict):
         self.hidden: dict[str, tuple[int, int]] = {}
         self.whole: dict[str, tuple[int, ...]] = {}  # of files, also of hidden ones: all that shows a change (`agent_runs.whole`)
         self.other: dict[str, str] = {}  # what is no file of its own: links and where they lead, what lies behind a link, empty folders
+        self.source = git_source.NOTHING  # what Git tracks in folders called build, dist or target
 
 
 class ChangedSince(Exception):
@@ -498,7 +499,13 @@ class CodingToolbox:
         root = str(self.workspace_root)
         view = self._view()
         picture, odd = _Picture(), set()
-        names, more = walk_names(root, _SCAN_SKIP_DIRS, PICTURE_LIMIT if max_files is None else max_files, odd)
+        picture.source = git_source.source_in_built(root)
+        if (before := getattr(since, "source", None)) is not None and before.git and picture.source.git:  # what `git rm` or a switch has taken away was source before it
+            picture.source = git_source.Source(picture.source.files | before.files, picture.source.folders | before.folders)
+        names, more = walk_names(root, _SCAN_SKIP_DIRS, PICTURE_LIMIT if max_files is None else max_files, odd, source=picture.source)
+        if more and picture.source.files:  # so many of them that others would not be looked at: then these are not
+            picture.source, odd = git_source.NOTHING, set()
+            names, more = walk_names(root, _SCAN_SKIP_DIRS, PICTURE_LIMIT if max_files is None else max_files, odd)
         for rel in odd:
             with contextlib.suppress(OSError):
                 if (skipped := os.path.basename(rel[:-1])) in _SCAN_SKIP_DIRS and skipped not in _BUILT:
@@ -507,6 +514,9 @@ class CodingToolbox:
         if more and names:
             picture.end = walk_place(names[-1])
         if since is not None:
+            # Git may have a file there only since now, after `git add`. It can be one of the person that nobody had looked at, so it is no new one: Undo would take it away
+            unseen = tuple(n for n, what in getattr(since, "other", {}).items() if what == NOT_LOOKED_AT)
+            names = [n for n in names if n in since or n in getattr(since, "hidden", ()) or not n.startswith(unseen)]
             seen = set(names)  # what was there before is looked for, also if the walk does not get there this time
             names += [n for n in (*since, *getattr(since, "hidden", ())) if n not in seen]
             behind = lru_cache(None)(lambda folder: os.path.realpath(folder) != folder)
@@ -1367,8 +1377,9 @@ class CodingToolbox:
             command, self._texts, before.snap, after, before.began, steps, newer, self.run, before.git is not False and before.git != git_state(self.workspace_root))
         told = [in_stash]
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):  # Git is slow or broken: what the command itself said counts more
+            changed = {f for f in {*before.snap, *after} if before.snap.get(f) != after.get(f)}  # also pictures: `rescan` has only files with text
             told.append(self.thrown_away.after(
-                command, self.run, {*(c["path"] for c in rescan["changed"]), *rescan["deleted"]}, lambda name: (self._texts.get(name) or (None,))[0]))
+                command, self.run, changed.union((c["path"] for c in rescan["changed"]), rescan["deleted"]), lambda name: (self._texts.get(name) or (None,))[0]))
             told.append(self.thrown_away.not_yours(command, self.run))
         rescan["in_stash"] = "\n".join(filter(None, told))
         return after, rescan

@@ -251,7 +251,8 @@ class Program:
             events = list(CodingAgentRunner(self.runs, mode=mode, model_id="m", auto_approve_writes=True, auto_approve_commands=True).run("What does NOTES.md say?"))
             kept = events[-1][1]["final_text"]
             assert events[-1][1]["ok"] and not events[-1][1]["failure_reason"]
-        assert not [n for n, _ in events if n in ("tool_parse_error", "parse_error_r4", "error")], "nobody hears of it"
+        again = [p for n, p in events if n == "tool_parse_error"]
+        assert not [n for n, _ in events if n in ("parse_error_r4", "error")] and [p["will_retry"] for p in again] == [True] * (len(self.sent) - 1 if self.name.startswith("agent") and again else 0), "nobody hears of it"
         return len(self.sent), [str(p.get("tool") or p.get("name")) for n, p in events if n == "tool_call"], "".join(str(p["delta"]) for n, p in events if n in ("token", "content")).strip(), kept.strip()
 
     def told(self, reply: list[bytes]) -> list[bytes]:
@@ -282,6 +283,10 @@ def test_nobody_runs_it_and_the_answer_is_whole(program: Any, name: str) -> None
     this = program(name)
     for parts, text in [*((REAL[r], whole(REAL[r], "    ")) for r in REAL), *map(quoted, (*QUOTED, *ON_A_LINE))]:
         for size in (0, 4):
+            if name.startswith("agent") and text.endswith("\n</function>"):  # a block that nobody closes: the call can be a real one, so it is asked once. It says the same again
+                asked, ran, _, kept = this.asks(stream(parts, size), stream(parts, size), say("never asked for"))
+                assert (asked, ran, kept) == (2, [], this.text(text).strip()), (text, size)
+                continue
             assert this.asks(stream(parts, size), say("never asked for"), say("nor this")) == (1, [], this.text(text).strip(), this.text(text).strip()), (text, size)
     assert not list(this.ws.glob("did_it*"))
 
@@ -294,6 +299,9 @@ def test_what_a_quoted_command_holds_is_not_read_either(program: Any, name: str)
     for before, after in (("So:\n```\n", "\n```"), ("```\n", "\n```\nIt ran."), ("So:\n```\n<tool_call>\n", "\n")):
         text = f"{before}<function={this.tool}>\n<parameter=command>{command}</parameter>\n</function>{after}"
         for size in (0, 4):
+            if name.startswith("agent") and not after.strip():
+                assert this.asks(stream([before, call(command), after], size), stream([before, call(command), after], size), say("never asked for"))[:2] == (2, [])
+                continue
             assert this.asks(stream([before, call(command), after], size), say("never asked for"), say("nor this")) == (1, [], text.strip(), text.strip())
     assert not list(this.ws.glob("did_it*"))
 
@@ -306,6 +314,18 @@ def test_a_real_call_beside_it_runs(program: Any, name: str) -> None:
     assert shown.startswith(this.text(f"The notes say:\n```\n{SAME}\n```\nI run the other.")) and shown.endswith("Done.")
     calls, results = [c["id"] for m in this.sent[1]["messages"] for c in m.get("tool_calls") or ()], [m["tool_call_id"] for m in this.sent[1]["messages"] if m["role"] == "tool"]
     assert calls == results and len(calls) == (name == "agent"), "no call without a result, no result without a call"
+
+
+@pytest.mark.parametrize("name", ["agent", "agent, legacy", "agent, flare"])
+@pytest.mark.parametrize("answer", ["again", "stands"])
+def test_with_nothing_behind_it_the_agent_is_asked_once(program: Any, name: str, answer: str) -> None:
+    """The model has forgotten to close a block, and then makes a real call. It counted as quoted, and the run ended as if all was done."""
+    this = program(name)
+    this.sent = answers(this.adapter, [stream(["Like this:\n```python\nx = 1\n\nNow the tests.\n", call("touch real_one")]), *(
+        [stream([call("touch real_one")]), say("Done.")] if answer == "again" else [say("That is all."), say("never asked for")])], this.patch)
+    events = list(CodingAgentRunner(this.runs, mode="legacy" if "legacy" in name else "kv_os", model_id="m", auto_approve_writes=True, auto_approve_commands=True).run("Go on"))
+    assert (len(this.sent), (this.ws / "real_one").exists()) == ((3, True) if answer == "again" else (2, False)) and events[-1][1]["ok"]
+    assert "If you meant to do it now, do it" in json.dumps(this.sent[1]["messages"])
 
 
 @pytest.mark.parametrize("name", PROGRAMS)

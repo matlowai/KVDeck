@@ -1123,7 +1123,7 @@ export function createStudioSDK() {
       call: (address) => apiFetch(address, { method: "PUT", body: {} }), // of a line in `notice_buttons`
       bringBack: (files) => apiFetch("/api/studio/kv/bring_back", { method: "POST", body: { files } }), // that left a full card
       undo: (eventId = null) => apiFetch("/api/studio/undo", { method: "POST", body: { event_id: eventId } }),
-      askAgain: (runId) => apiFetch("/api/studio/agent/ask_again", { method: "POST", body: { run_id: runId } }), // the end of "Yes for this run"
+      askAgain: (runId, reading = false) => apiFetch("/api/studio/agent/ask_again", { method: "POST", body: { run_id: runId, reading } }), // the end of "Yes for this run", or only of the yes to read
       resolveApproval: (approvalId, callId, argsSha256, approved, forRun = false) =>
         apiFetch("/api/studio/approval", {
           method: "POST",

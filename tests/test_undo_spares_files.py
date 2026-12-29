@@ -21,11 +21,12 @@ from kvlink.studio.coding_tools import CodingToolbox
 from kvlink.studio.kernel import StudioKernel
 from test_second_try import studio
 
-SEEN = [f"{d}{n}" for d in ("", "a/", "a/b/", "c/") for n in ("one.txt", "two.md", "three.py")]
+SEEN = [f"{d}{n}" for d in ("", "a/", "a/b/", "c/") for n in ("one.txt", "two.md", "three.py")] + ["src/dist/code.txt", "src/dist/in/deep.py"]  # Git has the last two
+BUILT = ["build/kept.txt", "src/dist/out.o"]  # nobody looks at these: Git leaves them out
 HIDDEN = [".env", "a/.env.local", "c/secrets/key.txt", "plan.md"]
 OUTSIDE = ["shared.txt", "photo.bin"]
 NEW = ["n1", "n2.txt", "a/n3.txt", "new/n4", "a/ONE.txt", "Two.md", "c/n5"]
-FOLDERS = ["a", "a/b", "c", "new", "d2", "build"]
+FOLDERS = ["a", "a/b", "c", "new", "d2", "build", "src", "src/dist"]
 
 COMMANDS = """
 echo TEXT > SEEN|echo TEXT > NEW|echo TEXT >> SEEN|echo TEXT >> NEW|sed -i s/of/OF/ SEEN SEEN|: > SEEN
@@ -35,7 +36,7 @@ cp SEEN NEW|cp -p SEEN NEW|cp -p SEEN SEEN|cp -rp FOLDER FOLDER|cat SEEN SEEN > 
 ln -s "$PWD/SEEN" NEW|rm -f SEEN && ln -s "$PWD/SEEN" SEEN|ln -s "$PWD/FOLDER" NEW|mv FOLDER e && ln -s e FOLDER|ln SEEN NEW|ln -sfn "$PWD/SEEN" SEEN
 gzip -f SEEN|gzip -c SEEN > NEW|tar cf NEW FOLDER|tar cf NEW FOLDER && rm -r FOLDER|gzip -c HIDDEN > NEW && rm HIDDEN
 mv HIDDEN NEW|mv HIDDEN SEEN|cp HIDDEN NEW|cp HIDDEN SEEN|cat HIDDEN >> SEEN|ln HIDDEN NEW|echo TEXT > HIDDEN|echo TEXT >> HIDDEN|mv SEEN HIDDEN|cp SEEN HIDDEN
-mv ../out/OUTSIDE NEW|mv ../out/OUTSIDE SEEN|cp ../out/OUTSIDE NEW|cp -p ../out/OUTSIDE NEW|mv SEEN ../out/|mv SEEN build/|mv build/kept.txt NEW|mv build/kept.txt SEEN
+mv ../out/OUTSIDE NEW|mv ../out/OUTSIDE SEEN|cp ../out/OUTSIDE NEW|cp -p ../out/OUTSIDE NEW|mv SEEN ../out/|mv SEEN build/|mv build/kept.txt NEW|mv build/kept.txt SEEN|mv src/dist/out.o NEW|echo TEXT > src/dist/new.o|git add -f src/dist/out.o|git add -f src/dist/out.o && echo TEXT >> src/dist/out.o
 rm -f SEEN && mkdir SEEN && echo TEXT > SEEN/in.txt|rm -rf FOLDER && echo TEXT > FOLDER|mkdir -p new/deep|mkfifo NEW|chmod +x SEEN|chmod 600 SEEN|touch SEEN|touch NEW
 git stash -q|git stash -qu|git stash pop -q|git checkout -q -- .|git checkout -q other|git add -A|git commit -qam x|git clean -fdq
 """.strip().replace("\n", "|").split("|")
@@ -46,7 +47,7 @@ def content(n: str) -> str:
 
 
 def setup(root: Path) -> None:
-    for name in SEEN + HIDDEN + ["build/kept.txt"]:
+    for name in SEEN + HIDDEN + BUILT:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(content(name))
     (root.parent / "out").mkdir(exist_ok=True)
@@ -54,7 +55,7 @@ def setup(root: Path) -> None:
         (root.parent / "out" / name).write_text(content(name))
     os.chmod(root / "a/three.py", 0o755)
     os.symlink("a/one.txt", root / "link.txt")
-    (root / ".gitignore").write_text(".env*\nbuild/\n.kv*\n")
+    (root / ".gitignore").write_text(".env*\nbuild/\n*.o\n.kv*\n")
     git = "git -c user.name=a -c user.email=a@b"
     subprocess.run(f"git init -q . && git config user.name a && git config user.email a@b && git add -A && {git} commit -qm one && git checkout -qb other && "
                    f"echo other > a/one.txt && ln -s one.txt a/link2 && git rm -q c/two.md && git add -A && {git} commit -qm two && git checkout -q -", shell=True, cwd=root, check=True)
@@ -97,7 +98,7 @@ def texts(*places: dict[str, tuple]) -> str:
 
 
 def there(text: str) -> set[str]:
-    return {n for n in [*SEEN, *HIDDEN, *OUTSIDE, "build/kept.txt"] if content(n).split("\n")[1] in text}
+    return {n for n in [*SEEN, *HIDDEN, *OUTSIDE, *BUILT] if content(n).split("\n")[1] in text}
 
 
 class Play:
@@ -128,7 +129,8 @@ class Play:
                     box.execute("write_file", {"path": name, "content": f"by the tool {self.rnd.random()}\n"})
                 else:
                     self.said.append(self.command())
-                    box.execute("run_command", {"command": "mkdir -p new; " * self.rnd.randint(0, 1) + self.said[-1], "timeout": 20})
+                    did = box.execute("run_command", {"command": "mkdir -p new; " * self.rnd.randint(0, 1) + self.said[-1], "timeout": 20})
+                    assert "exit_code" in did, (did, self.said)  # it ran, and both pictures were taken
                 self.steps.append(look(self.root))
         self.k.agent_runs.end(run)
         return run.id
@@ -138,10 +140,14 @@ class Play:
         self.k = StudioKernel(self.root, adapter=self.k.adapter, state_dir=self.k.state_dir, guardrails=self.k.guardrails)
 
 
+def not_looked_at(f: str) -> bool:
+    return f not in SEEN and bool({"build", "dist"} & {*Path(f).parts})
+
+
 def as_before_or_named(p: Play, now: dict, named: set[str]) -> None:
     after = look(p.root)
     for f in {*p.before, *now, *after}:
-        if after.get(f) != p.before.get(f) and "build" not in Path(f).parts:  # that folder is not looked at, so what a command did there is not named
+        if after.get(f) != p.before.get(f) and not not_looked_at(f):  # that folder is not looked at, so what a command did there is not named
             assert after.get(f) == now.get(f), (f, "is neither as before nor untouched", p.said)
             assert f in named or f in p.mine or any(n.endswith("/") and f.startswith(n) for n in named) or any(str(Path(f)).startswith(n + "/") for n in named), (f, "is not named", named, p.said)
 
@@ -191,7 +197,7 @@ def test_random_orders(tmp_path, part):
                     as_before_or_named(p, now, named)
                 else:
                     assert look(p.root) == now, p.said
-                    assert res["error"] and (line or p.mine or "restart" in p.said or all("build" in Path(f).parts for f in {*now, *p.before} if now.get(f) != p.before.get(f))), (res, p.said)
+                    assert res["error"] and (line or p.mine or "restart" in p.said or all(not_looked_at(f) for f in {*now, *p.before} if now.get(f) != p.before.get(f))), (res, p.said)
             lost = there(texts(now, out)) - there(texts(*p.now())) - p.wrote_over
             if single and "git" in str(p.said):  # git had brought a text back, and the step before that is back now
                 lost -= {*SEEN}
@@ -199,7 +205,8 @@ def test_random_orders(tmp_path, part):
             if not single and res["ok"]:
                 done += 1
                 after = look(p.root)
-                assert p.k.agent_runs.again(run)["ok"] and look(p.root) == now, p.said
+                again = p.k.agent_runs.again(run)
+                assert again["ok"] and (look(p.root) == now or "hidden from models now" in str(again.get("text"))), p.said  # hidden meanwhile: its text does not come back under another name
                 assert p.k.agent_runs.undo(run)["ok"] and look(p.root) == after, p.said
         except Exception as e:
             raise AssertionError((seed, p.said)) from e

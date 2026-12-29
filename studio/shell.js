@@ -2196,7 +2196,7 @@ function renderApprovalsChrome(st) {
     yes: st.yesForRun || [],
     hidden: "hidden",
     answer: (a, { approved, forRun }) => sdk.events.resolveApproval(a.id, a.call_id, a.args_sha256, approved, forRun).then(() => sdk.refreshState()),
-    askAgain: (runId) => sdk.events.askAgain(runId).then(() => sdk.refreshState()),
+    askAgain: (runId, reading) => sdk.events.askAgain(runId, reading).then(() => sdk.refreshState()),
   });
 }
 

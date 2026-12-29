@@ -121,6 +121,7 @@ from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
 from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, cut_answers, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, part_ids, renames, second_reader, second_try, stopping, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
+from kvlink.studio.read_ahead import ReadAhead
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NoRoom, NotNow, OnSave
 from kvlink.studio.agent_runs import AgentRuns, Run
@@ -771,6 +772,7 @@ class StudioKernel:
         self._no_use: tuple[int, set[str]] = (-1, set())  # state of the deck, and bricks that a new compile did not help there
         self._compile_again: Optional[str] = None  # the brick that gets a new front in the next sync
         self.before_storing: Optional[Callable[[str], None]] = None  # hears of each file that the model server reads before it answers
+        self.read_ahead = ReadAhead(self)
         self.idle_work = idle_work.IdleWork()  # what was stored again while nobody asked, and whether there was room for it
         self._repairs: dict[str, list[float]] = {}  # brick id -> when it was compiled again, by the running clock
         self._asked_in_a_row = 0  # questions since the last repair, while files wait for one
@@ -1951,7 +1953,7 @@ class StudioKernel:
                 name = above + e.name
                 try:
                     if e.is_dir(follow_symlinks=False):
-                        if source.leaves_out(name) or name in ignored:
+                        if source.leaves_out(name, folder=True) or name in ignored:
                             continue
                         if e.name not in SKIP_DIRS or name in source.folders:
                             asked[name] = known[name] if name in known else self._mem_search_base_allow(name, ())
@@ -2694,6 +2696,7 @@ class StudioKernel:
         """Stream an interactive multi-round Coding Agent turn in `kv_os` or `legacy` memory mode. `gate`: who decides instead of the person.
         `timeout_s`: the longest time for it. None: what the person has set, and as shipped that is no limit.
         `only_tools`: no other one runs, whatever the model calls. `project_notes`: what the project says to agents, for the model (`agent_policy.ProjectNotes`)."""
+        self.read_ahead.stop()
         self._locks_go_along()
         eff_mode = (
             validate_context_mode(context_mode)
@@ -2731,7 +2734,8 @@ class StudioKernel:
         if scope is not None:
             scope.active_thread_id = tid
 
-        runner = CodingAgentRunner(
+        make_runner = functools.partial(
+            CodingAgentRunner,
             self,
             thread_id=str(tid or ""),
             mode=eff_mode,
@@ -2751,6 +2755,7 @@ class StudioKernel:
             only_tools=only_tools,
             project_notes=project_notes,
         )
+        runner = make_runner()
         prior_turns, runner.behind, left_out_line = old_answers.without_hidden(self, old_answers.with_files(self, prior_turns), self.model_view(tid))
         self._rests_on_now[tid] = runner.behind
         runner.toolbox.run = self.agent_runs.begin(str(tid or ""))
@@ -2947,6 +2952,8 @@ class StudioKernel:
             self.emit("state_sync", {"reason": "coding_agent_turn_done", "thread_id": tid, "context_mode": eff_mode}, session_id=session_id)
             if broken is not None:
                 raise broken
+            if eff_mode == "kv_os":
+                self.read_ahead.answered(make_runner)
             if self._to_store:  # the run was the row of changes, and it is over: nothing to wait for, and the next question finds the files stored
                 self._arm_front_refresh(0.0)
             if deferred_done_payload is not None:
@@ -4581,6 +4588,11 @@ class StudioKernel:
     # ------------------------------------------------------------------
     # Performance Telemetry Helpers
     # ------------------------------------------------------------------
+
+    def note_engine_metrics(self, said: Mapping[str, Any]) -> None:
+        """The server's numbers, from somebody who has just asked for them."""
+        with self._metrics_cache_lock:
+            self._metrics_cache, self._metrics_cache_ts = dict(said), time.monotonic()
 
     def _get_engine_metrics(self) -> dict[str, Any]:
         if not hasattr(self.adapter, "metrics"):
@@ -6592,7 +6604,7 @@ class StudioKernel:
                         rest.append(f"{rel_d}/")
                     continue
                 rel_d = self.guardrails.name_in_project(str(dp))
-                if rel_d is None or rel_d in ignored or source.leaves_out(rel_d) or d in SKIP_DIRS and rel_d not in source.folders:
+                if rel_d is None or rel_d in ignored or source.leaves_out(rel_d, folder=True) or d in SKIP_DIRS and rel_d not in source.folders:
                     if rest is not None and rel_d:
                         rest.append(f"{rel_d}/")
                     continue
@@ -8587,7 +8599,7 @@ class StudioKernel:
         tell, self._tell_storing = self._tell_storing, False
         if tell and seconds > after_edit.MOST_SECONDS:  # less than that nobody notices
             self.emit("notice", {"text": (idle_work.reading if self._change_told else idle_work.storing)(len(left), seconds), "quiet": True})
-        self._doing.idle = True
+        self._doing.idle, stored = True, False
         try:
             self.read_saved_files({f for b in left for f in _files_of(b)})  # what a command wrote was not looked at yet, and somebody may have saved since
             self.compile_ahead()
@@ -8596,7 +8608,7 @@ class StudioKernel:
             with self._chat_scope(self.active_thread_id):
                 self.sync_kv(skip_mount=getattr(self.adapter, "supports_brick_ids", False))
             if self._to_store is owed:  # else another run has ended meanwhile
-                self._to_store = None
+                self._to_store, stored = None, not self._not_stored()
                 since, self._change_told = self._change_told, None
                 if since and left and not self._not_stored():
                     self.emit("notice", {"text": idle_work.have_read(len(left), time.monotonic() - since), "quiet": True})
@@ -8610,6 +8622,14 @@ class StudioKernel:
             self._to_store = None
         finally:
             self._doing.idle = False
+        if stored:
+            self._doing.idle = True  # it is no work of the person: the quiet time goes on
+            try:
+                self.read_ahead.go()
+            except Exception:  # the same, and the question reads it itself
+                pass
+            finally:
+                self._doing.idle = False
 
     def _room_when_idle(self) -> bool:
         """Whether the card has room for the largest file that may be its turn, and for loaded files that are not stored yet: a sync
@@ -10079,6 +10099,7 @@ class StudioKernel:
         undo: bool = True,
     ) -> dict[str, Any]:
         eff_view = self.resolve_view(view, actor=actor)
+        back: Optional[dict[str, Any]] = None
         with self._lock:
             if self.vault_bricks.get(entity_id, {}).get("cut_and_changed"):
                 raise CutAndChanged("The file has changed since you cut something out of it. Load it again")
@@ -10150,9 +10171,11 @@ class StudioKernel:
                 if not self.deck._still:
                     for f in _files_of(recalled):
                         self.forgotten_since.loaded_again(f, forgotten_since.part_names(recalled))
-                sync_res = self._try_sync_kv_nonfatal()
-                self.emit("state_sync", {"reason": "vault_recall", "brick_id": entity_id})
-                return {"ok": True, "brick": recalled, "reload": reload_info, "sync": sync_res}
+                back = {"ok": True, "brick": recalled, "reload": reload_info}
+        if back is not None:
+            sync_res = self._try_sync_kv_nonfatal()  # not under the lock: the server can read for seconds, and the page would wait
+            self.emit("state_sync", {"reason": "vault_recall", "brick_id": entity_id})
+            return {**back, "sync": sync_res}
 
         ent = self.graph.get_entity(entity_id)
         if not ent:
@@ -10858,6 +10881,7 @@ class StudioKernel:
         system_prompt: Optional[str] = None,
         for_question: bool = False,
         asker: Optional[after_edit.Asker] = None,
+        picture: bool = True,
     ) -> dict[str, Any]:
         """Extract & mount all view-allowed bricks onto Layer 0 adapter and compute exact 64-tok page spans.
 
@@ -10865,6 +10889,7 @@ class StudioKernel:
         result and the caller sends them as text (see `_settle_fronts`). A coding run always asks this way.
         `asker`: the caller can also send the text of files that stand behind an old line (see `_due_as_text`), and with `asker.along`
         once more that of the files the question points at (see `_asked_along`).
+        `picture`: False for a caller that does not show the card. Making it (`get_vram_map_snapshot`) takes 0.04 to 0.15 seconds, and the question waits.
         """
         self.elsewhere.look(sync=False)
         if self._not_forgotten or self.forget_left.away:
@@ -10881,6 +10906,7 @@ class StudioKernel:
         if isinstance(self.adapter, HeliosAdapter):
             self.adapter.measures = on or self.config_store.get(asked_file.SETTING) == "on"
         before, told = getattr(self._doing, "stored", None), _Stored()
+        shows, self._doing.picture = getattr(self._doing, "picture", True), picture
         self._doing.stored = told
         self._doing.asker = asker
         try:
@@ -10892,7 +10918,7 @@ class StudioKernel:
             else:
                 res = self._sync_kv_once(override_bricks, model_id, view, skip_mount, system_prompt)
         finally:
-            self._doing.stored = before
+            self._doing.stored, self._doing.picture = before, shows
             self._doing.asker = self._doing.along = None
         return told.told(res)
 
@@ -11338,7 +11364,7 @@ class StudioKernel:
             if res["ok"] and res["there"] is None:  # an older server has not said how that went. What lies there leaves with the next question
                 self._in_memory.update(part)
             if res.get("one_by_one"):  # no room for all of these: perhaps for some
-                parts = [[h] for h in part] if len(part) > 1 else []
+                parts = moves.still_to_try(part, parts, there)
         whole = {h for h in on_card if (r := there.get(h)) and r.get("tier") == "ram" and not r.get("state_stripped")}
         gone = [h for h in on_card if h not in whole]
         with self._lock:
@@ -11538,7 +11564,7 @@ class StudioKernel:
                 pass
             # Not `self.last_mount_info`: by now it can be that of a file that was loaded in the meantime. Then this would count as the join of the
             # new deck, that file would be let go of, and every question that names it refused.
-            empty_res = {**empty, "brick_meta": [], "vram_map": self.adapter.vram_map()}
+            empty_res = {**empty, "brick_meta": [], "vram_map": self.adapter.vram_map() if getattr(self._doing, "picture", True) else {}}
             if fast_key_prefix is not None:
                 with self._lock:
                     if self.bus_revision != snap_rev:  # a file came in the meantime: this is not the answer for the next question
@@ -11975,7 +12001,7 @@ class StudioKernel:
             except Exception:
                 pass
 
-        vmap = self.get_vram_map_snapshot(view=view, include_zones=True)
+        vmap = self.get_vram_map_snapshot(view=view, include_zones=True) if getattr(self._doing, "picture", True) else {}
         res = {
             **mount_summary,
             "brick_meta": brick_meta,
@@ -13278,7 +13304,7 @@ class StudioKernel:
             raise ValueError("comment_id is required")
 
         candidates: list[Path] = []
-        with self._comments_lock:
+        with self._lock, self._comments_lock:  # in this order, as where notes follow a renamed file: else each could wait for the other for ever
             if path and str(path).strip():
                 _, rel_posix, _ = self.guardrails.canonicalize_path(str(path))
                 candidates = [self._comment_sidecar_path(rel_posix)]
@@ -16753,6 +16779,7 @@ class StudioKernel:
             # From here on no file gets another text ahead of the question, and no piece is repaired: a repair joins the whole deck, so
             # it would store the files that the search is just loading, and the question the same files a second time beside it.
             self._asking.add(gen_id)
+        self.read_ahead.stop()
         try:
             if use_native_kv and answerer is None and not (is_ephemeral or as_it_is) and (found := self._search_for(cleaned_msg, tid, chat_view, health)):
                 yield ("files_found", found)
@@ -16918,7 +16945,8 @@ class StudioKernel:
                         "total_tokens": mount_info["total_tokens"],
                         "total_pages": mount_info["total_pages"],
                         "brick_meta": mount_info["brick_meta"],
-                        "vram_map": mount_info["vram_map"],
+                        # without it the join is that of an agent, which has kept it for the next question
+                        "vram_map": mount_info["vram_map"] or (self.get_vram_map_snapshot(view=chat_view) if use_native_kv else {}),
                     }))
 
                     gpu_ids = {m["id"] for m in mount_info.get("brick_meta") or []} if use_native_kv else set()
@@ -20412,6 +20440,7 @@ class StudioKernel:
     def close(self) -> None:
         """Evict mounted KV bricks (best-effort) and release Studio resources cleanly on shutdown."""
         self.terminals.close_all()
+        self.read_ahead.stop()
         if self.auto_persist:
             known_folder.claim(self.workspace_root, self.state_dir)  # as it is now
         self.elsewhere.close()

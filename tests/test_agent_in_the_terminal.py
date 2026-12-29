@@ -46,6 +46,13 @@ def test_a_line_and_what_it_prints(agent, kernel):  # noqa: F811
     assert (t.by, t.typed_by) == ("KVDeck", "KVDeck") and len(kernel.terminals.all()) == 1
 
 
+def test_git_starts_no_pager_of_the_project_there(agent, kernel):  # noqa: F811
+    """`core.pager` can stand in the settings of a folder from an archive, and the usual pager waits for a key that nobody presses."""
+    got = use(agent, type="git init -q r && cd r && git config core.pager 'touch ran.txt; cat' && git config pager.log 'touch ran.txt; cat' && git -c user.name=a -c user.email=a@a.example "
+                          "commit -q --allow-empty -m first && git log && echo there")
+    assert got["ok"] and got["state"] == "prompt" and "first" in got["raw_text"] and not (kernel.workspace_root / "r/ran.txt").exists()
+
+
 def test_a_server_goes_on_and_is_ended_with_a_key(agent, kernel):  # noqa: F811
     said = use(agent, type="echo up; sleep 1000", wait=1)["raw_text"]
     until(lambda: kernel.terminals.all()[0].runs() == "sleep 1000", "it does not run")

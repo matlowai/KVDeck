@@ -1654,6 +1654,7 @@ class HeliosAdapter:
         self.resident_weight_bytes, self.engram_ram_bytes, self._weights_provenance = _measure_weight_bytes(self.weights_dir)
         self._gpu = GpuReading()
         self._cache_lock = threading.Lock()
+        self._just_said = threading.local()  # .bricks: the list of stored files, while this thread asks the server several things at once
         # One adapter can serve several kernels. Keep the previous plan pinned
         # until its replacement has been completely extracted and mounted.
         self._reader_lock = threading.RLock()
@@ -2004,7 +2005,7 @@ class HeliosAdapter:
         return {"supported": False, "status": st, "error": data.get("error", f"HTTP {st}")}
 
     def _said_of_bricks(self) -> dict[str, Any]:
-        said = self.list_engine_bricks()
+        said = getattr(self._just_said, "bricks", None) or self.list_engine_bricks()
         return said.get("data", said)
 
     def brick_rows(self) -> Optional[dict[str, dict[str, Any]]]:
@@ -2582,7 +2583,11 @@ class HeliosAdapter:
                     except Exception:
                         pass
             # Probe M2 /v1/kv/bricks capability cleanly (non-fatal)
-            bricks_probe = self.list_engine_bricks()
+            bricks_probe = self._just_said.bricks = self.list_engine_bricks()  # `metrics` below would ask the same again
+            try:
+                numbers = self.metrics()
+            finally:
+                self._just_said.bricks = None
             return {
                 "live": True,
                 "adapter": self.name,
@@ -2590,7 +2595,7 @@ class HeliosAdapter:
                 "max_model_len": data["data"][0].get("max_model_len") if data.get("data") else None,
                 "endpoint": self.base_url,
                 "capabilities": self.capabilities(),
-                "gpu_metrics": self.metrics(),
+                "gpu_metrics": numbers,
                 "kv_bricks_supported": bool(bricks_probe.get("supported")),
             }
         return {

@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Callable, Collection, Optional, TypeVar
 
 from kvlink.shown_name import shown_name
-from kvlink.studio import full_card
+from kvlink.studio import full_card, moves
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, KV_BYTES_PER_PAGE, ServerBusyError
 from kvlink.studio.asked import OWN_TOKENS
 from kvlink.studio.cloud_models import BrokeOff
@@ -260,8 +260,8 @@ class CardRoom:
             part = parts.pop(0)
             res = rt.adapter.park_bricks(part, strip=False)
             there = res["there"] or there
-            if res.get("one_by_one") and len(part) > 1:  # no room for all of these: perhaps for some
-                parts = [[h] for h in part]
+            if res.get("one_by_one"):  # no room for all of these: perhaps for some
+                parts = moves.still_to_try(part, parts, there)
         whole = {h for h in handles if (r := there.get(h)) and r.get("tier") == "ram" and not r.get("state_stripped")}
         for lid, h in zip(lids, handles):
             if h not in whole:

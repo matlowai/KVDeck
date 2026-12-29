@@ -314,11 +314,11 @@ def test_a_person_who_chose_to_be_asked(k):
     ("rm folderlink", "folderlink"), ("rm -r empty", "empty/"), ("git commit -q --amend -m other", "what git itself keeps"), ("sed -i /tags/d t.md", "t.md"), ("rm -r build", "build/")])
 def test_what_undo_does_not_reach_is_named(k, command, named):
     put(k, "t.md", "---\ntags: [secret]\n---\nThe gardener did it.\n")
-    put(k, "build/x", "x")
     put(k, "d/x", "x")
     (k.workspace_root / "folderlink").symlink_to("d")
     (k.workspace_root / "empty").mkdir()
     git(k)
+    put(k, "build/x", "x")  # not in Git: nobody has looked at it
     go(k, sh(command))
     assert f"Undo cannot take back {named}" in line(k)["text"]
     go(k, sh("git status"))

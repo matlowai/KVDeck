@@ -18,9 +18,10 @@ class Source(NamedTuple):
     folders: frozenset[str]  # every folder that leads to one of them
     git: bool = True
 
-    def leaves_out(self, name: str) -> bool:
-        """A file or folder below such a folder that is no source. Without Git nobody can say that; then the caller's own list of names decides."""
-        return self.git and any(part in BUILT for part in name.split("/")) and name not in self.files and name not in self.folders
+    def leaves_out(self, name: str, folder: bool = False) -> bool:
+        """A file, or a `folder`, below such a folder that is no source. Without Git nobody can say that; then the caller's own list of names decides.
+        A file can have such a name too (a script called build): it is no folder with output."""
+        return self.git and any(part in BUILT for part in name.split("/")[: None if folder else -1]) and name not in self.files and name not in self.folders
 
 
 NOTHING = Source(frozenset(), frozenset(), False)

@@ -61,6 +61,28 @@ def test_a_new_file_of_the_person_that_git_clean_takes(ws: Path, texts: Texts) -
     assert "+call Jo" in json.dumps(texts.asked[1]["messages"]) and "notes.txt" in said and "no commit has" in said
 
 
+@pytest.mark.parametrize("command", ["git checkout -- .", "git checkout -- calc.py pic.png", "git restore ."])
+def test_a_picture_that_git_takes_back(ws: Path, texts: Texts, command: str) -> None:  # noqa: F811
+    """It cannot be shown to the model as lines, so the person is told where it is."""
+    (ws / "pic.png").write_bytes(b"\x89PNG\0first")
+    git(ws, "init", "-q")
+    git(ws, "add", "pic.png")  # the commit gets this one
+    (ws / "pic.png").write_bytes(b"\x89PNG\0mine")
+    said = after_the_change(ws, texts, call("run_command", command=command), "Done.")
+    assert "pic.png: they cannot be shown here. Tell the person that Undo of this answer has them" in heard(texts)
+    assert "pic.png" in said and "Undo of this answer brings them back" in said
+    assert "Taken back:" in window(ws, texts, "/undo", more=("-c",)) and (ws / "pic.png").read_bytes().endswith(b"mine")
+
+
+def test_a_picture_that_git_did_not_take_back_is_not_named(ws: Path, texts: Texts) -> None:  # noqa: F811
+    (ws / "pic.png").write_bytes(b"\x89PNG\0first")
+    git(ws, "init", "-q")
+    git(ws, "add", "pic.png")
+    (ws / "pic.png").write_bytes(b"\x89PNG\0mine")
+    said = after_the_change(ws, texts, call("run_command", command="git checkout -- calc.py; printf 'a\\0b' > pic.png"), "Done.", line="")
+    assert "pic.png: they cannot" not in heard(texts) and "thrown away" not in said
+
+
 def test_the_model_hears_nothing_of_a_hidden_file_that_git_took_back(ws: Path, texts: Texts) -> None:  # noqa: F811
     committed(ws)
     (ws / "diary.md").write_text("---\nprivate: true\n---\nold\n")

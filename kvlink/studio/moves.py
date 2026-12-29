@@ -5,7 +5,7 @@ nothing to read here, and whoever asked goes on as before.
 """
 from __future__ import annotations
 
-from typing import Any, Collection, Mapping, NamedTuple, Optional
+from typing import Any, Collection, Mapping, NamedTuple, Optional, Sequence
 
 TIERS = ("vram", "ram", "nvme")
 ANEW = None  # in place of a tier: the server does not have it any more, or not in a form that it can use. It has to be stored again
@@ -62,6 +62,21 @@ def elsewhere_text(files: int, tier: str) -> str:
     """The same for files that somebody had moved to the other place before. The server moves a file only from the card."""
     there, target = ("in the computer's memory", "the SSD") if tier == "ram" else ("on the SSD", "the computer's memory")
     return f"{f'{files} files are' if files > 1 else '1 file is'} {there} and {'stay' if files > 1 else 'stays'} there. The model server moves a file to {target} only from the card."
+
+
+def still_to_try(refused: Sequence[str], left: Sequence[Sequence[str]], there: Mapping[str, Mapping[str, Any]]) -> list[list[str]]:
+    """What to ask for next when the server has moved nothing of `refused` and has not said why. `left`: the batches behind it, `there`: its list.
+
+    Of several files perhaps single ones have room, and then the other batches come. If a single one has none, only smaller ones are worth a try;
+    if nobody knows how large it is, nothing is: a server that refuses everything would be asked for each file."""
+    if len(refused) > 1:
+        return [*([h] for h in refused), *map(list, left)]
+
+    def size(h: str) -> int:
+        return int((there.get(h) or {}).get("vram_bytes") or 0)
+
+    most = size(refused[0]) if refused else 0
+    return [part for one in left if (part := [h for h in one if 0 < size(h) < most])]
 
 
 def not_back_text(anew: int, refused: int) -> str:

@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
-from kvlink import project_python
+from kvlink import kept_start, project_python
 from kvlink.join_table import pack_cohesive_files
 from kvlink.os_core.coherency_kernel import route_hotswap_regime
 from kvlink.os_core.rituals_and_semantic_ch3 import semantic_probe_key
@@ -1781,8 +1781,8 @@ class KVOSPolicy:
             self.round_trace.append(msg)
             self.session_tail.append({"role": "user", "content": msg})
 
-    def compose(self) -> ComposedRequest:
-        """The next request, made of the files that a model may see in this conversation."""
+    def compose(self, stored: Optional[Mapping[str, Any]] = None) -> ComposedRequest:
+        """The next request, made of the files that a model may see in this conversation. `stored`: they are joined already, as this `sync_kv` said."""
         view = self.kernel.model_view(self.thread_id)
         for _ in range(3):
             self.now = self._look(view)
@@ -1797,7 +1797,7 @@ class KVOSPolicy:
                 self.now.met.update({f: cuts for f, cuts in leaves_out[0].items() if cuts - self._opening_rests_on[0].get(f, set())})
                 self._opening_user_text = None  # nor with what was cut out, or with an answer that rests on a file hidden since
                 self._in_front_changed |= leaves_out[1] != self._opening_rests_on[1]
-            req = self._compose(view)
+            req = self._compose(view, stored)
             loaded = self.kernel.loaded_files(view)
             if self._opening_user_text is not opening:
                 self._opening_rests_on, self._opening_had = self._opening_now(), frozenset(loaded)
@@ -1829,9 +1829,8 @@ class KVOSPolicy:
             forget([str(c["id"]) for m in tail for c in m.get("tool_calls") or ()] if in_front else kept_texts.calls_from(self.session_tail, tail))
         self._in_front_changed = False
 
-    def _compose(self, view: CallerView) -> ComposedRequest:
-        t0 = time.perf_counter()
-        files = self.kernel.loaded_files(view)
+    def _join(self, view: CallerView, files: set[str]) -> dict[str, Any]:
+        """Has the files of the next request stored and joined, and says what `sync_kv` said."""
         supports_kv = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
         supports_bids = bool(getattr(self.kernel.adapter, "supports_brick_ids", False))
         sync_res: dict[str, Any] = {}
@@ -1840,6 +1839,8 @@ class KVOSPolicy:
             sync_kw: dict[str, Any] = {}
             if "skip_mount" in sig_sync:
                 sync_kw["skip_mount"] = supports_bids
+            if "picture" in sig_sync:
+                sync_kw["picture"] = False
             if "system_prompt" in sig_sync and self._own_front:
                 sync_kw["system_prompt"] = self._own_front
             asks = "asker" in sig_sync and self._freeze_h_bus_mid_turn  # else every step would write the text anew behind the talk
@@ -1858,7 +1859,7 @@ class KVOSPolicy:
                 in_use = self._that_fit(in_use)
             with room(self, in_use, view, answer=self.output_floor) if room else contextlib.nullcontext():
                 sync_res = self.kernel.sync_kv(view=view, **sync_kw) or {}
-                if self._opening_user_text is None and self._compile_until_the_rest_fits(sync_res, view=view, **{n: v for n, v in sync_kw.items() if n != "asker"}):
+                if self._opening_user_text is None and self._compile_until_the_rest_fits(sync_res, view=view, **{n: v for n, v in sync_kw.items() if n not in ("asker", "picture")}):
                     if asks:
                         sync_kw["asker"] = self._asker = self._new_asker()
                     sync_res = self.kernel.sync_kv(view=view, **sync_kw) or {}
@@ -1873,6 +1874,14 @@ class KVOSPolicy:
             if supports_kv and supports_bids:
                 raise
             sync_res = {}
+        return sync_res
+
+    def _compose(self, view: CallerView, stored: Optional[Mapping[str, Any]] = None) -> ComposedRequest:
+        t0 = time.perf_counter()
+        files = self.kernel.loaded_files(view)
+        supports_kv = bool(getattr(self.kernel.adapter, "supports_kv_bricks", False))
+        supports_bids = bool(getattr(self.kernel.adapter, "supports_brick_ids", False))
+        sync_res = self._join(view, files) if stored is None else dict(stored)
         compose_ms = float(sync_res.get("compose_ms") or round((time.perf_counter() - t0) * 1000.0, 2))
         extract_ms = float(sync_res.get("extract_total_ms") or 0.0)
         self.compose_ms_total += compose_ms
@@ -2666,6 +2675,8 @@ class CodingAgentRunner:
             with contextlib.suppress(Exception):
                 said = kernel.adapter.health()
             room_ctx = context_of_server(kernel.adapter, said or {})
+            if (numbers := (said or {}).get("gpu_metrics")) and hasattr(kernel, "note_engine_metrics"):
+                kernel.note_engine_metrics(numbers)  # `_too_much` wants them in a moment
         if room_ctx is not None:
             if n_ctx == KVOS_CONTEXT_WINDOW:  # nobody chose a window
                 self.n_ctx = room_ctx
@@ -2738,6 +2749,69 @@ class CodingAgentRunner:
         self.so_far: dict[str, Any] = {}  # of the run that goes on now, for `broken_receipt`
         self._answer = stopping.current() or stopping.Answer(self.thread_id)
         self.mailbox = self._answer.mailbox
+
+    def _adapter_takes(self) -> tuple[Mapping[str, inspect.Parameter], bool]:
+        """The parameters of `stream_completion`, and whether it takes any other."""
+        try:
+            takes = inspect.signature(self.kernel.adapter.stream_completion).parameters
+            return takes, any(p.kind == inspect.Parameter.VAR_KEYWORD for p in takes.values())
+        except Exception:
+            return {}, False
+
+    def _to_send(self, req: ComposedRequest, headroom: int) -> dict[str, Any]:
+        """What `stream_completion` gets for this request."""
+        room = getattr(self.policy, "room", None)
+        stream_kwargs: dict[str, Any] = {
+            "model_id": self.model_id,
+            "messages": req.messages,
+            "max_tokens": self.max_tokens if room is None else min(self.max_tokens, max(MIN_THINKING_MAX_TOKENS, headroom - 1_024)),
+            "checkpoint_id": req.checkpoint_id if self.mode == "kv_os" else None,
+            "tail_only": req.tail_only if self.mode == "kv_os" else False,
+        }
+        if self.mode == "kv_os" and req.brick_ids and getattr(self.kernel.adapter, "supports_brick_ids", False):
+            stream_kwargs["brick_ids"] = req.brick_ids
+            if req.kept_at and takes_kept_at(self.kernel.adapter):
+                stream_kwargs["kept_at"] = req.kept_at
+        # Forward overthinking controls & #376 compose_mode
+        sig_params, accepts_var_kw = self._adapter_takes()
+        if self.mode == "kv_os" and (accepts_var_kw or "compose_mode" in sig_params):
+            stream_kwargs["compose_mode"] = req.compose_mode
+        if (
+            getattr(self.policy, "_use_native_tools", False)
+            and getattr(self.policy, "openai_tools", None)
+            and (accepts_var_kw or "tools" in sig_params)
+        ):
+            stream_kwargs["tools"] = self.policy.openai_tools
+        if self.dpo_scale is not None and (accepts_var_kw or "dpo_scale" in sig_params):
+            stream_kwargs["dpo_scale"] = self.dpo_scale
+        if self.loop_detector_profile is not None and (accepts_var_kw or "loop_detector_profile" in sig_params):
+            stream_kwargs["loop_detector_profile"] = self.loop_detector_profile
+        if self.loop_breaker_mode is not None and (accepts_var_kw or "loop_breaker_mode" in sig_params):
+            stream_kwargs["loop_breaker_mode"] = self.loop_breaker_mode
+        return stream_kwargs
+
+    def next_question(self) -> Optional[tuple[int, Callable[[Any, str], Iterator[dict[str, Any]]]]]:
+        """What the next question would begin with, as far as it does not depend on it: (tokens, a call that sends it with this end on a line of
+        `SecondReader`). None if there is nothing worth reading ahead. No file is stored, moved or loaded for it."""
+        if not isinstance(self.policy, KVOSPolicy):
+            return None
+        since, view = self.kernel.texts_so_far(), self.kernel.model_view(self.thread_id)
+        if view.horizon_rank is not None or view.strip_summaries:
+            return None  # for such a conversation joining would store files anew, also on a full card
+        self.policy.start_request("")
+        req = self.policy.compose(self.kernel.sync_kv(view=view, skip_mount=True, picture=False))
+        text = kept_start.one_message(req.messages) if req.brick_ids and req.kept_at else None
+        if text is None or estimate_tokens(text[:req.kept_at[0]]) < kept_start.WORTH_KEEPING:
+            return None
+        system, same = req.messages[0], text[:req.kept_at[0]]
+        kwargs = self._to_send(req, self.n_ctx - (req.prompt_tokens if self.policy.room is None else req.safe_tokens))
+        files = req.files | self.kernel.files_joined(view, req.joined)
+
+        def send(line: Any, end: str) -> Iterator[dict[str, Any]]:
+            kwargs["messages"] = [system, {"role": "user", "content": same + end}]
+            return self.kernel.send_to_model(self.kernel.adapter, view, files, req.joined, since=since, line=line, **kwargs)
+
+        return req.prompt_tokens, send
 
     def abort(self) -> None:
         """Request clean cancellation of the active coding agent loop."""
@@ -3199,38 +3273,7 @@ class CodingAgentRunner:
 
             # Stream completion from StudioKernel's active adapter
             t_m0 = time.perf_counter()
-            stream_kwargs: dict[str, Any] = {
-                "model_id": self.model_id,
-                "messages": req.messages,
-                "max_tokens": self.max_tokens if room is None else min(self.max_tokens, max(MIN_THINKING_MAX_TOKENS, headroom - 1_024)),
-                "checkpoint_id": req.checkpoint_id if self.mode == "kv_os" else None,
-                "tail_only": req.tail_only if self.mode == "kv_os" else False,
-            }
-            if self.mode == "kv_os" and req.brick_ids and getattr(self.kernel.adapter, "supports_brick_ids", False):
-                stream_kwargs["brick_ids"] = req.brick_ids
-                if req.kept_at and takes_kept_at(self.kernel.adapter):
-                    stream_kwargs["kept_at"] = req.kept_at
-            # Forward overthinking controls & #376 compose_mode
-            try:
-                sig_params = inspect.signature(self.kernel.adapter.stream_completion).parameters
-                accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
-            except Exception:
-                sig_params = {}
-                accepts_var_kw = False
-            if self.mode == "kv_os" and (accepts_var_kw or "compose_mode" in sig_params):
-                stream_kwargs["compose_mode"] = req.compose_mode
-            if (
-                getattr(self.policy, "_use_native_tools", False)
-                and getattr(self.policy, "openai_tools", None)
-                and (accepts_var_kw or "tools" in sig_params)
-            ):
-                stream_kwargs["tools"] = self.policy.openai_tools
-            if self.dpo_scale is not None and (accepts_var_kw or "dpo_scale" in sig_params):
-                stream_kwargs["dpo_scale"] = self.dpo_scale
-            if self.loop_detector_profile is not None and (accepts_var_kw or "loop_detector_profile" in sig_params):
-                stream_kwargs["loop_detector_profile"] = self.loop_detector_profile
-            if self.loop_breaker_mode is not None and (accepts_var_kw or "loop_breaker_mode" in sig_params):
-                stream_kwargs["loop_breaker_mode"] = self.loop_breaker_mode
+            stream_kwargs, (sig_params, _) = self._to_send(req, headroom), self._adapter_takes()
 
             content_parts: list[str] = []
             asked_at = len(tool_events) if may_stand else asked_at
@@ -3238,6 +3281,7 @@ class CodingAgentRunner:
             reader = written_calls.WrittenCalls(tool_names.__contains__, written_calls.declared_types(tool_specs), "once_more" if asked_again else "", ends_behind_a_call=True)
             self.so_far["reader"] = reader
             shown_parts: list[str] = []
+            ends_with_a_call = False  # one that counts as quoted, with nothing behind it (`quoted_calls`): the block in front of it may only lack its end
             untold: list[str] = []  # of a reply behind `there`, until it is known whether it says something else
             native_tool_calls: list[dict[str, Any]] = []
             last_stats: dict[str, Any] = {}
@@ -3311,6 +3355,7 @@ class CodingAgentRunner:
                             "rel_start_ms": round_first_content_ms,
                         })
                     content_parts.append(delta)
+                    ends_with_a_call = ev.get("quoted") is True or ends_with_a_call and not delta.strip()
                     if shown := (reader.quote if ev.get("quoted") else reader.feed)(delta):
                         shown_parts.append(shown)
                         if there:
@@ -3544,7 +3589,8 @@ class CodingAgentRunner:
                     break
                 consecutive_cutoffs = refused_in_a_row = 0
                 may_go_on = (self.max_rounds is None or round_idx < self.max_rounds) and not expired()
-                if may_go_on and tool_names and not asked_to_do_it and written_calls.no_answer_yet(reply, tool_names.__contains__, user_prompt, reader.only_shown):
+                if may_go_on and tool_names and not asked_to_do_it and (
+                        ends_with_a_call and reply.rstrip().endswith("\n</function>") and not there or written_calls.no_answer_yet(reply, tool_names.__contains__, user_prompt, reader.only_shown)):
                     asked_to_do_it = True  # once in a run
                     yield ("tool_parse_error", {"round": round_idx, "errors": [written_calls.NOT_DONE], "will_retry": True})
                     self._note(self._meant_or_not(written_calls.NOT_DONE))
