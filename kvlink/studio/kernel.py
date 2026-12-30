@@ -5870,10 +5870,14 @@ class StudioKernel:
             for i in ids:
                 hit |= set(self._fronts.forget(i))
             old_map = next((str(b.get("content") or "") for b in self.active_bricks if b.get("id") == bf.MAP_ID), "")
-            if set(gone_names) & set(re.findall(r"\w+", "\n".join([old_map, *self._immutable_t0_by_view.values()]))):
+            gone = set(gone_names)
+            shows = lambda text: not gone.isdisjoint(re.findall(r"\w+", text))  # noqa: E731
+            if shows("\n".join([old_map, *self._immutable_t0_by_view.values()])):
                 self._immutable_t0_by_view.clear()
                 self.active_bricks = [b for b in self.active_bricks if b.get("id") != bf.MAP_ID]
                 hit |= set(self._fronts.forget(bf.MAP_ID)) | {bf.MAP_ID}
+            elif gone:  # the list is made anew when the deck was empty, and files that were loaded before that have read an earlier one
+                hit |= set(self._fronts.forget_lists(shows))
             for i in (ids | hit):
                 self._parked.pop(i, None)
                 self._cuts_held.pop(i, None)
@@ -12116,10 +12120,11 @@ class StudioKernel:
                     str(b["id"]): fronts[str(b["id"])][1]["body"] for b in user_bricks if fronts and not bf.is_private(b)
                 }
                 if fronts:
+                    # Not the list of names: a file behind pieces with an earlier list was taken for one behind an old line, and stored again and again
                     taken_out = {  # and what is in the deck, but goes along as plain text
                         # as in `_whole_pages`, or a file that names one of the chat's own signs looks as if a line of it were gone
                         str(b["id"]): _sanitize_brick_body_text(_format_brick_body(b)) for b in (*self.vault_bricks.values(), *self.active_bricks)
-                        if b.get("id") and b.get("content") and not bf.is_private(b)
+                        if b.get("id") and b["id"] != bf.MAP_ID and b.get("content") and not bf.is_private(b)
                     }
                     others = {i: bf.sha(t) for i, t in taken_out.items() if i not in self._joined_bodies}
                     front_texts = {**front_texts, **{others[i]: taken_out[i] for i in others}}

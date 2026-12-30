@@ -1206,13 +1206,20 @@ class CodingToolbox:
         count = beside["count"] if beside else cur_content.count(old_text)
         if count == 0:
             self.stale_edit_count += 1
-            said = edit_miss(cur_content, shown_name(rel_posix), old_text, new_text)
+            said = edit_miss(cur_content, shown_name(rel_posix), old_text, new_text, changed=not seen_whole)
+            if said:
+                error = said
+            elif seen_whole and rel_posix in self._knows:  # to read it again would show the same text
+                error = (f"old_text not found in {shown_name(rel_posix)} (current hash={cur_hash}). The file has not changed since you "
+                         "read it, so old_text differs from it: take the lines from that text, or find them with grep_code.")
+            else:
+                error = f"old_text not found in {shown_name(rel_posix)} (current hash={cur_hash}); re-read the file first."
             return {
                 "ok": False,
                 "tool": "edit_file",
                 "path": rel_posix,
                 "stale_edit": True,
-                "error": said or f"old_text not found in {shown_name(rel_posix)} (current hash={cur_hash}); re-read the file first.",
+                "error": error,
                 "mutated_paths": [],
                 **({"raw_text": said} if said else {}),  # the model reads the lines as they are, not escaped
             }

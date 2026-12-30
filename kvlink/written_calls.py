@@ -929,8 +929,25 @@ def _made_as_text(text: str, known: Callable[[str], bool]) -> bool:
 def only_calls(text: str, known: Callable[[str], bool]) -> bool:
     """A reply that begins with a call as text and is nothing else. Seen on December 29, 2026: `<invoke name="edit_file">...`, the word "Magnetic",
     `<invoke name="read_file">...`. "It says: " and a call is a quotation."""
+    if only_code_calls(text, known):
+        return True
     calls, errors, shown = read_reply(text, known)
     return bool(calls or errors) and not os.path.commonprefix((text.strip(), shown.strip())).rstrip("<") and len(re.findall(r"\w+", re.sub(r"</?[^<>]*>?", "", shown))) <= _WORDS_BETWEEN
+
+
+_A_MARK = r"\s*(?:<\|?\w{1,24}\|?>\s*)?"  # one sign of the model's own in front: `<ctrl93>`
+_CODE_CALL = r"""([A-Za-z]\w*)\(((?:[^()"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*)\)\s*"""
+_CODE_CALLS = re.compile(rf"{_A_MARK}(?:{_CODE_CALL})+", re.S)
+_ONE_CODE_CALL = re.compile(_CODE_CALL, re.S)
+
+
+def only_code_calls(text: str, known: Callable[[str], bool]) -> bool:
+    """A reply that is nothing but calls as code. Seen on December 30, 2026, as the whole answer of the coding agent: `<ctrl93>grep_code(pattern="_LABEL",
+    max_matches=40)`. `read_file(path)` names a function, and `open("a.md")` can be the line that was asked for: so with a value, and a name that has a `_`."""
+    if not _CODE_CALLS.fullmatch(text):
+        return False
+    calls = [m.groups() for m in _ONE_CODE_CALL.finditer(text)]
+    return all("_" in name and known(name) and re.search(r"[=\"']", values) for name, values in calls)
 
 
 _A_TAG = re.compile(rf"</?{_NS}(?:tool_(?:calls?|results?|response)|function_(?:calls|results)|invoke)\b|<{_NS}(?:function|parameter)\s*(?:=|\s*name\b)|</{_NS}(?:function|parameter)>")
@@ -966,6 +983,8 @@ def wrote_a_call(text: str, tools: Collection[str], asked: str = "") -> bool:
     themselves, an answer can show one, and it is none either."""
     if not tools or _ONLY_TELL.search(asked) or _ABOUT_CALLS.search(asked) or any(re.search(rf"\b{re.escape(t)}\b", asked) for t in tools if "_" in t):
         return False
+    if only_code_calls(text, set(tools).__contains__):
+        return True
     if not _acts(text):
         return False
     known, (marks, behind, alone), plain = set(tools).__contains__, _name_marks(tools), without_code(text)
@@ -983,7 +1002,7 @@ class HeldBack:
 
     def feed(self, delta: str) -> str:
         self._text += delta
-        if self._begun:
+        if self._begun or not self._shown and self._may_be_code():
             return ""
         if self._text.count("```") % 2 or self._shown and not _acts(self._text):  # it explains something: what comes in it is a quotation
             return self.rest()
@@ -1001,6 +1020,15 @@ class HeldBack:
             if m := re.search(r"(?<!`)<[/\w:]*\Z", self._text[self._shown :]):
                 begins.append(self._shown + m.start())
         return self._up_to(min(begins, default=len(self._text)))
+
+    def _may_be_code(self) -> bool:
+        """Whether all of it so far can still become `only_code_calls`."""
+        done = _CODE_CALLS.match(self._text)
+        left = self._text[done.end() :] if done else re.sub(f"^{_A_MARK}", "", self._text)
+        name, opened, _ = left.partition("(")
+        if not left.strip():
+            return bool(done) or self._text.strip() != ""
+        return name in self._tools if opened else any("_" in t and t.startswith(name) for t in self._tools)
 
     def rest(self) -> str:
         """It is an answer after all."""

@@ -1,5 +1,5 @@
 """What a model is told when the old_text of an edit does not fit: the true lines, or that the change is there already,
-and nothing when in doubt. Nothing is changed, and only what the model may read is quoted.
+and no place when in doubt. Nothing is changed, and only what the model may read is quoted.
 
 The misses are of the kinds that models made on real repairs, shortened. CPU only, with a pretended model.
 """
@@ -91,19 +91,25 @@ def test_several_places_are_named_by_their_lines() -> None:
     "x = 2\n",
     "\n\n",
 ], ids=["from memory", "many look-alikes", "one line of many", "too short", "blank"])
-def test_in_doubt_nothing_is_said(old: str) -> None:
-    assert edit_miss(CODE, "m.py", old, "something = 'quite new'\n") is None
+def test_in_doubt_no_place_is_named(old: str) -> None:
+    assert no_place(says(old))
+
+
+def no_place(message: str) -> bool:
+    return " at line" not in message and "Nearest place" not in message and "<<<<<<<" not in message
 
 
 def test_two_places_that_are_about_as_near_are_not_chosen_between() -> None:
     text = "".join(f"def {name}():\n    pages = load_the_pages()\n    shown = parse_each(pages)\n    return {last}\n\n" for name, last in (("first", "shown"), ("second", "pages")))
-    assert edit_miss(text, "m.py", "    pages = load_the_pages()\n    shown = parse_each(pages)\n    return both\n", "x = 1\n") is None
+    said = says("    pages = load_the_pages()\n    shown = parse_each(pages)\n    return both\n", text=text)
+    assert no_place(said) and "Line 3 of your old_text is the first that is not in the file: `    return both`." in said
     assert offered(says("def first():\n    pages = load_the_pages()\n    shown = parse_each(pages)\n    return both\n", text=text)).startswith("def first():")
 
 
 def test_lines_that_could_not_be_taken_away_are_not_called_done() -> None:
     old = "def page_3(reader):\n    return reader.page(3)\n    reader.close_the_book_now()\n    reader.forget_everything_here()\n"
-    assert edit_miss(CODE, "m.py", old, "def page_3(reader):\n    return reader.page(3)\n") is None
+    said = says(old, "def page_3(reader):\n    return reader.page(3)\n")
+    assert "already" not in said and "Line 3 of your old_text is the first that is not in the file" in said
 
 
 def test_long_lines_are_not_quoted_but_named() -> None:
@@ -120,6 +126,94 @@ def test_twenty_thousand_lines() -> None:
     said = edit_miss(text, "m.py", old, "x = 1\n")
     assert time.perf_counter() - at < 1.0  # about 20 ms where it was written
     assert said is None or offered(said).startswith("def part_4321(")
+
+
+# --- Long old texts, and texts without a sure place -------------------------------------------------------
+
+LONG = HEAD + "class Book:\n" + "".join(f"    def chapter_{i}(self, reader):\n        title = reader.title_of({i})\n        return self.set_in_type(title, page={i})\n\n" for i in range(60))
+
+
+def part(text: str, first: int, last: int) -> list[str]:
+    return text.split("\n")[first - 1 : last]
+
+
+def test_a_long_old_text_is_shown_only_where_it_differs() -> None:
+    true = part(LONG, 48, 115)  # 68 lines
+    old = [s.replace("title_of(15)", "heading_of(15)") for s in true]
+    assert old != true
+    said = says("\n".join(old) + "\n", text=LONG)
+    assert "Nearest place, lines 48-115. It differs from your old_text here:" in said
+    assert "yours `        title = reader.heading_of(15)` / file `        title = reader.title_of(15)`" in said
+    assert "Its other lines stand there as you sent them." in said
+    assert len(said.split("<<<<<<<\n")[1].split("\n>>>>>>>")[0].split("\n")) == 3 and len(said) < 900
+
+
+def test_a_long_old_text_with_lines_left_out_and_put_in() -> None:
+    true = part(LONG, 48, 115)
+    old = true[:20] + true[24:50] + ["        # a remark that the file does not have"] + true[50:]
+    said = says("\n".join(old) + "\n", text=LONG)
+    assert "Nearest place, lines 48-115." in said and "which you left out" in said and "a remark that the file does not have` is not there" in said
+
+
+def test_of_two_copies_neither_is_chosen() -> None:
+    body = "".join(f"        value_{i} = self.read_the_next_part()\n" for i in range(50))
+    text = "class A:\n    def load(self):\n" + body + "        return 1\n\nclass B:\n    def load(self):\n" + body + "        return 2\n"
+    old = "    def load(self):\n" + body.replace("value_7 =", "value_seven =") + "        return 3\n"
+    said = says(old, text=text)
+    assert no_place(said) and "Line 9 of your old_text is the first that is not in the file" in said
+    # short ones about as near: the one with more equal lines of rare words must not be picked over the other
+    text = ("def one(arg):\n    from maths.hyperbolic import Hyperbolic\n    if isinstance(arg, Hyperbolic):\n        arg = arg.func(arg.args[0]).rewrite(exp)\n"
+            "    low, high = exp(-arg*I), exp(arg*I)\n    return I*(low - high)/(low + high)\n\n"
+            "def two(arg):\n    from maths.hyperbolic import Hyperbolic\n    unit = S.ImaginaryUnit\n    if isinstance(arg, Hyperbolic):\n        arg = arg.func(arg.args[0]).rewrite(exp, **kwargs)\n"
+            "    low, high = exp(-arg*I), exp(arg*I)\n    return I*(high + low)/(high - low)\n")
+    old = ("    from maths.hyperbolic import Hyperbolic\n    unit = S.ImaginaryUnit\n    if isinstance(arg, Hyperbolic):\n        arg = arg.func(arg.args[0]).rewrite(exp)\n"
+           "    low, high = exp(-arg*I), exp(arg*I)\n    return I*(low - high)/(low + high)\n")
+    said = says(old, text=text)
+    assert "Nearest place" not in said, said
+
+
+def test_the_first_line_that_is_not_there_and_where_the_lines_before_it_stand() -> None:
+    old = ("class Sender:\n    def send(self, items, settings):\n        return self.client.create(\n"
+           "            stream=True,\n            timeout=settings.timeout,\n            retries=3,\n            tools=[],\n        )\n")
+    at = CODE.split("\n").index("class Sender:") + 1
+    said = says(old)
+    assert no_place(said) is False and "<<<<<<<" not in said
+    assert "Line 4 of your old_text is the first that is not in the file: `            stream=True,`." in said
+    assert (f"Lines 1-3 of your old_text stand in the file once, at lines {at}-{at + 2}. There line {at + 3} reads `            items=items,`, "
+            "where your line 4 is `            stream=True,`.") in said
+
+
+def test_the_line_that_names_a_function_is_a_place_and_a_common_line_is_none() -> None:
+    at = CODE.split("\n").index("    def send(self, items, settings):") + 1
+    said = says("    def send(self, items, settings):\n        wholly(other)\n        lines(here)\n        again(and_again)\n")
+    assert f"Line 1 of your old_text stands in the file once, at line {at}." in said
+    # one line that happens to stand once, among lines that the file does not have
+    said = says("            reasoning=settings.reasoning,\n    wholly(other)\n    lines(here)\n")
+    assert no_place(said) and "Line 2 of your old_text" in said
+
+
+def test_that_the_file_has_changed_is_said_only_if_it_has() -> None:
+    old = "from manual.parse import Reader\nfrom manual.util import logging\n"
+    assert "changed since" not in says(old)
+    assert "The file has changed since you read it: read_file it" in (edit_miss(CODE, "m.py", old, "x\n", changed=True) or "")
+
+
+def test_a_megabyte_and_a_long_old_text() -> None:
+    text = "".join(f"def part_{i}(value):\n    total = value + {i}\n    return total\n\n" for i in range(18000))
+    true = part(text, 40001, 40300)
+    old = "\n".join(true).replace("+ 10030", "- 10030") + "\n"
+    at = time.perf_counter()
+    said = edit_miss(text, "m.py", old, "x = 1\n")
+    assert time.perf_counter() - at < 1.0  # about 50 ms where it was written
+    assert said and "Nearest place, lines 40001-40300." in said and len(said) < 900
+
+
+def test_many_equal_lines_do_not_take_long() -> None:
+    text = "    x = 1\n    y = 2\n    return x\n\n" * 40000
+    old = "\n".join(part(text, 101, 400)[:150] + ["    z = 3"] + part(text, 101, 400)[150:]) + "\n"
+    at = time.perf_counter()
+    said = edit_miss(text, "m.py", old, "x = 1\n")
+    assert time.perf_counter() - at < 1.0 and (said is None or no_place(said))
 
 
 # --- In the two tools ----------------------------------------------------------------------------------
@@ -145,6 +239,18 @@ def test_the_studio_tool_says_it_and_changes_nothing(box: CodingToolbox) -> None
     assert res["error"].startswith("old_text not found in code.py (current hash=") and "raw_text" not in res
     res = box.edit_file(path="code.py", old_text="    return reader.page(", new_text="x")
     assert res["error"].startswith("old_text matched 20 times in code.py, at lines ") and "stale_edit" not in res
+
+
+def test_no_word_of_reading_again_what_the_model_has_just_read(box: CodingToolbox) -> None:
+    path = box.kernel.workspace_root / "code.py"
+    miss = {"path": "code.py", "old_text": "nothing like this stands anywhere\n", "new_text": "x\n"}
+    assert box.read_file(path="code.py")["ok"]
+    said = box.edit_file(**miss)["error"]
+    assert said.startswith("old_text not found in code.py (current hash=") and "The file has not changed since you read it" in said and "re-read" not in said
+    path.write_text(CODE.replace("page_3(", "page_three("))  # somebody else
+    assert "re-read the file first" in box.edit_file(**miss)["error"]
+    near = box.edit_file(path="code.py", old_text="from manual.parse import Reader\nfrom manual.util import logging\n", new_text="x\n")["error"]
+    assert "ParseError" in offered(near) and "The file has changed since you read it" in near
 
 
 def test_the_chat_tool_says_it(ws: Path, start: Any) -> None:
@@ -189,6 +295,18 @@ def test_what_was_cut_out_is_never_quoted(k: StudioKernel, old: str) -> None:
     # the lines right after the cut are not offered: an edit of them is refused
     beside = box.edit_file(path="story.md", old_text="\n".join([PLAIN[2].replace("juice", "cider"), *PLAIN[3:8]]) + "\n", new_text="x\n")
     assert beside["error"].startswith("old_text not found in story.md")
+
+
+@pytest.mark.parametrize("old", [
+    f"{PLAIN[0]}\n{PLAIN[1]}\n{SECRET}\nand then\n",  # where its lines stop fitting would say what is gone
+    "\n".join([SECRET, *PLAIN[2:], "one more"]) + "\n",
+])
+def test_beside_a_cut_no_word_on_single_lines(k: StudioKernel, old: str) -> None:
+    on_disk(k, TOLD, "story.md")
+    k.mount_file("story.md")
+    cut(k, SECRET, "story.md")
+    res = CodingToolbox(k, mode="kv_os", auto_approve_writes=True).edit_file(path="story.md", old_text=old, new_text="x\n")
+    assert res["error"].startswith("old_text not found in story.md") and "hunter2" not in json.dumps(res)
 
 
 def test_nor_by_the_chat_tool(ws: Path, start: Any) -> None:

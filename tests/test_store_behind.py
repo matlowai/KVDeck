@@ -1008,6 +1008,59 @@ def right(k: StudioKernel, server: Engine) -> None:
         assert now == whole or name in texts_sent(server) and now <= set(server.said[-1].split("\n")), name
 
 
+MANY = [*NAMES, "oak", "pine", "rowan", "sorrel", "willow", "yew", "alder", "aspen", "beech", "box", "holly", "lime"]
+
+
+def all_come_back(k: StudioKernel, server: Engine) -> list[str]:
+    """Three sets of files, loaded one after the other. When the deck was empty the list of names is made anew, and it names 16 files at most, the
+    loaded ones first: in a project of 20 each set stands behind another list. All come back. The first and the last set are much alike, so the
+    last one is stored behind the pieces of the others. Returns the files stored since."""
+    for n in MANY[8:14]:
+        (k.workspace_root / f"{n}.md").write_text("".join(f"{n} says sentence {i} of its own.\n" for i in range(70)), encoding="utf-8")
+    for names in (MANY[:8], MANY[8:14], MANY[14:]):
+        with k.defer_kv_sync():
+            for n in names:
+                k.mount_file(f"{n}.md")
+        ask(k), known(k), quiet(k)
+        for b in [b for b in k.active_bricks if b.get("file")]:
+            k.evict_brick(b["id"])
+    server.read.clear()
+    with k.defer_kv_sync():
+        for n in MANY:
+            k.mount_file(f"{n}.md")
+    ask(k), quiet(k)
+    return [n for h, _ in server.read if (n := name_of(h, k)) != "names"]
+
+
+def test_an_earlier_list_of_names_is_no_old_line(tmp_path: Path, server: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No file has changed, so nothing is stored a second time, no file goes as text, and nobody hears that the list "has changed"."""
+    monkeypatch.setitem(globals(), "COMMON", 8)
+    k = make(tmp_path, server, names=MANY)
+    again = all_come_back(k, server)
+    assert {*MANY[14:]} <= {*again} and len(again) == len({*again}), again
+    assert any(p["id"] == bf.MAP_ID for rec in k._fronts.recs.values() for p in rec.get("read") or ()), "else this tests nothing"
+    assert k._behind_old_lines() == [] and k._front_timer is None
+    server.read.clear()
+    said = events_of(k)
+    assert not texts_sent(server) and server.read == [] and not next(d for n, d in said if n == "done")["turn"]["receipt"].get("after_edit")
+    edit(k, "hazel"), ask(k), quiet(k), ask(k)  # a line that is really gone counts as ever
+    right(k, server)
+    k.close()
+
+
+def test_the_chat_after_the_agent_finds_its_files_stored(tmp_path: Path, server: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each of the two has its own copies. Those of the one that does not ask were let go of, because the list of names was "an old line"."""
+    monkeypatch.setitem(globals(), "COMMON", 8)
+    k = make(tmp_path, server, names=MANY)
+    all_come_back(k, server)
+    base.run_of(k, 1), quiet(k)
+    server.read.clear()
+    for _ in range(2):
+        ask(k), quiet(k), base.run_of(k, 1), quiet(k)
+    assert server.read == []
+    k.close()
+
+
 def test_undo(k: StudioKernel, server: Engine) -> None:
     k.write_file("birch.md", text_of("birch", 1), actor="human")
     k.write_file("fir.md", text_of("fir", 1), actor="human")

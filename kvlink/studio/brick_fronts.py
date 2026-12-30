@@ -1452,6 +1452,29 @@ class FrontStore:
         self.tidy()
         return hit
 
+    def forget_lists(self, shows: Callable[[str], bool]) -> list[str]:
+        """Drop every front that has read a list of names of which `shows` says yes, itself or through a piece in front of it: second versions and
+        saved conversations too. A list whose text is not known any more counts as one of them. Returns the bricks whose front in use had read one."""
+        with self._lock:
+            of_a_list = lambda rec: {str(p["sha"]) for p in all_read(rec) if p["id"] == MAP_ID}  # noqa: E731
+            every = [*self.recs.values(), *(r for rows in self.older.values() for r in rows), *(r for rows in self.threads.values() for r in rows.values())]
+            bad = {key for key in set().union(*map(of_a_list, every)) if (text := self.text(key)) is None or shows(text)}
+            if not bad:
+                return []
+            self.forgotten += 1
+            hit = [i for i, rec in self.recs.items() if of_a_list(rec) & bad]
+            for i in hit:
+                del self.recs[i]
+            for i, rows in list(self.older.items()):
+                self.older[i] = [r for r in rows if not of_a_list(r) & bad]
+                if not self.older[i]:
+                    del self.older[i]
+            for rows in self.threads.values():
+                for i in [i for i, rec in rows.items() if of_a_list(rec) & bad]:
+                    del rows[i]
+        self.tidy()
+        return hit
+
     def tidy(self, keep: Optional[Iterable[str]] = None) -> bool:
         """Delete the text of pieces no front uses. With `keep`, first drop the fronts of bricks that are gone.
 

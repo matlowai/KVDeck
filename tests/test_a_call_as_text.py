@@ -12,15 +12,16 @@ from kvlink import written_calls
 from kvlink.studio.agent_policy import CodingAgentRunner
 
 from test_quoted_calls_from_the_server import program  # noqa: F401  (a fixture)
-from test_calls_that_the_server_vouches_for import MEANT, _asks, pieces, signed
+from test_calls_that_the_server_vouches_for import MEANT, _asks, pieces, signed, sse
 from test_quoted_calls_from_the_server import answers, call, say, stream
 
 TOOLS = ["run_command", "read_file", "edit_file", "write_file", "grep_code", "list_files", "mem_search", "undo_last_answer", "terminal"]
 ONLY = (  # the whole reply, December 29, 2026: nobody asked, and the person got it as the answer
     '<invoke name="edit_file">\n<parameter name="path">utils_extra.go</parameter>\n<parameter name="old_text">return 0</parameter>\n<parameter name="new_text">return 7</parameter>\n</invoke>\n\n'
     'Magnetic\n<invoke name="read_file">\n<parameter name="path">utils_extra.go</parameter>\n</invoke>')
+AS_CODE = '<ctrl93>grep_code(pattern="_LABEL", max_matches=40)'  # December 30, 2026: the whole answer to a question about three values
 BAD = [
-    ONLY, *MEANT,
+    ONLY, *MEANT, AS_CODE, 'grep_code(pattern="a(b", path=\'x "y"\')\nread_file("notes.md")\n',
     'I\'ll start by looking at the tests.\n\n${"name": "run_command", "parameters": {"command": "ls", "timeout": 60}}\n\nActually, let me look first.',
     'I\'ll start by running the failing tests.\n\n\u27e6tool_call\u27e6run_command{"command":"pwd; ls","timeout":60}\u27e7tool_call',
     "I'll start by running the failing tests.\n\n</tool_call>",
@@ -34,6 +35,7 @@ GOOD = [
     "The two parsers share `_split`. `run_command` is not needed for that.", "Done. I ran `grep_code` over the project:\n\n- a.py\n- b.py", "To call it, write:\n\n```xml\n<invoke name=\"run_command\">\n</invoke>\n```",
     "I want to be sure what you mean, before I change it:\n\n1. `x` is `None`\n2. `x` is empty", "I'll answer from the file in front of me.\n\n## Where it is used\n\nNowhere.",
     "`<tool_call>` marks a call in the log.", "- read_file: reads a file\n- run_command: runs a command", "The function has a parameter = 3, and List<function> is a type.", "if (a <b) { terminal = 1 }",
+    "read_file(path)", 'open_it("a.md")', 'read_file(path="a.md") gives the whole text.', 'It is this line:\n\ngrep_code(pattern="x")', "<div>read_file</div>", "read_file(path=", "run_command() is called first.", "grep_code",
     "I'll keep it short.\n\n## Terminal\n\nRun `npm start`.", "I'll list them:\n\n- `run_command`\n- `read_file`", "Sure, I'll put it here:\n\n{\"name\": \"demo\", \"version\": 1}\n\nSave it as package.json.",
 ]
 
@@ -53,12 +55,12 @@ def test_an_answer_is_none(text: str) -> None:
 
 
 @pytest.mark.parametrize("size", [1, 3, 1000])
-@pytest.mark.parametrize("text", [ONLY, MEANT[0], BAD[-1], BAD[-2]])
+@pytest.mark.parametrize("text", [ONLY, AS_CODE, AS_CODE[8:], MEANT[0], BAD[-1], BAD[-2]])
 def test_it_is_not_shown_before_it_is_clear(text: str, size: int) -> None:
     held = written_calls.HeldBack(TOOLS)
     shown = "".join(held.feed(text[i : i + size]) for i in range(0, len(text), size))
-    assert "<inv" not in shown and "run_command" not in shown and text.startswith(shown) and shown + held.rest() == text
-    assert shown.strip("\n \u25b6") == ("" if text == ONLY else text.split("\n\n")[0])
+    assert "<inv" not in shown and "run_command" not in shown and "grep" not in shown and text.startswith(shown) and shown + held.rest() == text
+    assert shown.strip("\n \u25b6") == ("" if text in (ONLY, AS_CODE, AS_CODE[8:]) else text.split("\n\n")[0])
 
 
 def test_code_and_ordinary_words_come_at_once() -> None:
@@ -78,7 +80,7 @@ def said(events: list[Any]) -> str:
     return "".join(p["delta"] for n, p in events if n == "token")
 
 
-@pytest.mark.parametrize("text", [ONLY, MEANT[0]])
+@pytest.mark.parametrize("text", [ONLY, AS_CODE, MEANT[0]])
 def test_the_same_request_goes_out_again_and_the_text_is_not_shown(this: Any, text: str) -> None:
     asked, ran, _, kept, events = _asks(this, signed(pieces(text)), signed(stream(["", call("touch real_one")])), signed(pieces("Done.")))
     assert (asked, ran, kept) == (3, ["run_command"], "Done.") and "<invoke" not in said(events)
@@ -99,9 +101,29 @@ def test_a_form_that_is_asked_about_only_after_the_second_time(this: Any) -> Non
     assert (asked, ran) == (4, ["run_command"]) and "Nothing was run for your last reply" in str(this.sent[2]["messages"]) and kept.endswith("Done.")
 
 
-def test_later_in_a_run_only_a_reply_that_is_nothing_else(this: Any) -> None:
+@pytest.mark.parametrize("ONLY", [ONLY, AS_CODE])
+def test_later_in_a_run_only_a_reply_that_is_nothing_else(this: Any, ONLY: str) -> None:
     asked, ran, _, kept, _ = _asks(this, signed(stream(["", call("touch real_one")])), signed(pieces(ONLY)), signed(pieces("Done.")))
     assert (asked, kept) == (3, "Done.") and this.sent[1]["messages"] == this.sent[2]["messages"]
+
+
+NOTHING = [{"reasoning_content": "Then 1001 of them, and nothing is converted.\n"}]
+
+
+def test_nothing_but_thoughts_is_no_answer(this: Any) -> None:
+    asked, ran, _, kept, events = _asks(this, signed(stream(["", call("touch real_one")])), signed(sse(*NOTHING)), signed(stream(["", call("touch another")])), signed(sse(*NOTHING)), signed(pieces("Done.")))
+    assert (asked, ran, kept) == (5, ["run_command"] * 2, "Done.") and "There is no answer yet" in str(this.sent[2]["messages"][-1]) and events[-1][1]["ok"]
+    assert [p["errors"] for n, p in events if n == "tool_parse_error"] == [[written_calls.EMPTY]] * 2
+
+
+def test_nothing_three_times_in_a_row_ends_the_run(this: Any) -> None:
+    asked, ran, _, kept, events = _asks(this, *[signed(sse(*NOTHING))] * 3, say("never asked for"))
+    assert (asked, ran, kept) == (3, [], "") and events[-1][0] == "done" and not events[-1][1]["ok"]
+
+
+def test_a_server_that_says_nothing_at_all_is_not_asked_again(this: Any) -> None:
+    asked, _, _, kept, events = _asks(this, signed(sse({"content": ""})), say("never asked for"))
+    assert (asked, kept) == (1, "") and not [p for n, p in events if n == "tool_parse_error"]
 
 
 def test_later_in_a_run_a_quotation_is_an_answer(this: Any) -> None:

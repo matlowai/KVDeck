@@ -3091,6 +3091,7 @@ class CodingAgentRunner:
         unreadable_in_a_row = 0
         asked_again = False  # to write a call without a mark properly
         asked_to_do_it = False  # what it had only announced
+        empties = 0  # replies with nothing but thoughts, in a row
         asked_anew = not self._costs_nothing()  # the same request once more, after a reply with its call as text
         may_stand = ""  # the reply that it was asked about just now. Without a call behind it, it is the answer
         there = ""  # the answer behind which KVDeck has asked something. A model can give it once more, and the person does not get it twice
@@ -3626,6 +3627,11 @@ class CodingAgentRunner:
                     break
                 consecutive_cutoffs = refused_in_a_row = 0
                 may_go_on = (self.max_rounds is None or round_idx < self.max_rounds) and not expired()
+                if may_go_on and think_tok and not there and not reply.strip() and empties < MOST_REFUSALS:  # without a thought either it is the server that is silent. Seen on December 30, 2026: 20,000 tokens of thoughts, and the run was over
+                    empties += 1
+                    yield ("tool_parse_error", {"round": round_idx, "errors": [written_calls.EMPTY], "will_retry": True})
+                    self._note(f"[HARNESS CHECKPOINT] There is no answer yet: {written_calls.EMPTY}. Make the next tool call, or answer with what you have. {self._how_to_call()}")
+                    continue
                 # the same request brought a call as text again: then in any form, since otherwise the run ends with `{"name": "run_command", ...}` as its answer
                 again = "asked_anew" in self.so_far and not tool_events and written_calls.wrote_a_call(reply, tool_names, user_prompt)
                 not_so = take_back.TOOL in tool_names and not tool_events and written_calls.says_it_takes_back(reply, user_prompt)
@@ -3658,7 +3664,7 @@ class CodingAgentRunner:
                         continue
                 completed_reply = bool(there or reply.strip())
                 break
-            consecutive_cutoffs = refused_in_a_row = 0
+            consecutive_cutoffs = refused_in_a_row = empties = 0
 
             if parse_errors:
                 self.policy.record_parse_errors(parse_errors)
