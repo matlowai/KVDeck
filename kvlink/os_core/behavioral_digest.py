@@ -472,6 +472,10 @@ def _extract_func_contract(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     return "\n".join(sections)
 
 
+# Their order at the top of a file is no change, and each is looked at for itself. What else stands there runs in that order.
+_WITHOUT_ORDER = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom)
+
+
 def _unused_placeholder() -> None:
     pass
 
@@ -644,7 +648,7 @@ def compute_file_digest(path: str, source: str) -> FileDigest:
         kind="module",
         d_sig=_h(mod_sig_str),
         d_contract=_h(mod_sig_str),
-        d_body=_dump_normalized_body(tree.body, skip_nested_defs=True),
+        d_body=_dump_normalized_body([s for s in tree.body if not isinstance(s, _WITHOUT_ORDER)], skip_nested_defs=True),
     )
 
     # Order-independent canonical file hashes!
@@ -687,19 +691,7 @@ def classify_file_change(old: FileDigest, new: FileDigest) -> dict[str, Any]:
         elif a.d_contract != b.d_contract:
             cls = "CONTRACT_BEHAVIORAL"
         elif a.d_body != b.d_body:
-            # Skip <module> body-only diff if it's purely top-level def reordering!
-            if s == "<module>" and all(
-                (
-                    old.symbols.get(k) is not None
-                    and new.symbols.get(k) is not None
-                    and (old.symbols[k].d_sig, old.symbols[k].d_contract, old.symbols[k].d_body)
-                    == (new.symbols[k].d_sig, new.symbols[k].d_contract, new.symbols[k].d_body)
-                )
-                for k in all_syms if k != "<module>"
-            ):
-                cls = "COSMETIC_SILENT"
-            else:
-                cls = "BODY_UNKNOWN"
+            cls = "BODY_UNKNOWN"
         else:
             cls = "COSMETIC_SILENT"
 

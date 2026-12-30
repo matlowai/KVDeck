@@ -173,7 +173,7 @@ def test_the_text_search_shows_something_of_every_file_and_the_likeliest_first(m
     assert lines[0].startswith("src/core/sacrifice.js:2") and set(got["files"]) == set(files) and got["match_count"] == 40
     assert "[Cut here: 40 of 125 matching lines in 4 files are shown" in lines[-1] and ".github/ISSUE.md" in lines[-1] and "max_matches" in lines[-1]
     few = box.execute("grep_code", {"pattern": "sacrifice", "max_matches": 1})["raw_text"]
-    assert few.startswith("src/core/sacrifice.js:3: export function")  # the place where it begins
+    assert few.startswith("src/core/sacrifice.js:3:export function")  # the place where it begins
     assert "Not shown" not in box.execute("grep_code", {"pattern": "sacrifice", "max_matches": 500})["raw_text"]
 
 

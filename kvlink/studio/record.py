@@ -57,7 +57,7 @@ _TOKEN = re.compile(r"[^\W\d][\w./:\\-]*(?:\(\))?|\d[\w.,:%-]*|\S")
 _CODE_NAME = re.compile(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)*\Z")
 _CODE = re.compile(r"[^\W\d]\w*(?:(?:\.|::)\w+)*")
 _LABEL = re.compile(r"[a-z][a-z0-9_]{0,23}\Z")
-_GREP_LINE = re.compile(r"^(.+?):\d+: ", re.M)
+_GREP_LINE = re.compile(r"^(.+?):\d+:", re.M)
 _NOT_THERE = re.compile(
     r"\b(?:(?:is|are|was|were)(?:n[’']t| not) (?:in|part of|among|included in|present in|shown in) (?:the |any |any of the )?(?:loaded|provided|mounted|given|available|files)"
     r"|(?:do|does|can|could)(?:n[’']t| ?not) (?:see|find|contain|include|appear)[^.\n]{0,60}\b(?:files?|context|loaded|provided|mounted)\b)", re.I,

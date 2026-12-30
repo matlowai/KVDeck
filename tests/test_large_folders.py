@@ -45,7 +45,7 @@ CHANGE = "mkdir -p 0 && echo new > 0/new.txt && echo changed >> many/2599.txt &&
 def test_a_late_file_is_listed_and_searched(box: CodingToolbox) -> None:
     assert box.execute("list_files", {"pattern": "*.sql"})["files"] == ["many/zz.sql"]
     found = box.execute("grep_code", {"pattern": "needle"})
-    assert found["files"] == ["many/zz.sql"] and found["raw_text"] == "many/zz.sql:1: needle"
+    assert found["files"] == ["many/zz.sql"] and found["raw_text"] == "many/zz.sql:1:needle"
     assert box.execute("list_files", {"pattern": "*env*"})["files"] == []
 
 

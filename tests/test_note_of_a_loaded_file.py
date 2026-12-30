@@ -69,7 +69,7 @@ def test_a_merge(k) -> None:
     go(k)
     (at, times), = notes(sent[-1])
     assert times == 1 and not notes(sent[-1], of("other.py"))
-    assert "def twice(x)" in sent[-1][at]["content"] and "def add" not in sent[-1][at]["content"]  # the function that has changed, not the first one
+    assert "Changed lines: 6. " in sent[-1][at]["content"] and "def " not in sent[-1][at]["content"]  # both functions are called as before
 
 
 def test_a_formatter_that_changes_only_blanks(k) -> None:

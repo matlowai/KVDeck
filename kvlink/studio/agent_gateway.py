@@ -794,7 +794,7 @@ class WorkspaceCoWTracker:
                     self._file_revs[cache_key] = rev
                 if eff_lang == "python":
                     sym_list = [s for s in changed_symbols if not s.startswith("<")]
-                    new_signature = extract_changed_ast_signature(new_src, sym_list or None)
+                    new_signature = extract_changed_ast_signature(new_src, sym_list) if sym_list else None  # else no function has changed
                 declarative_notice = format_declarative_tool_notice(
                     path=norm_fp or str(eff_bid or "workspace"),
                     rev=rev,

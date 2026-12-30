@@ -1759,9 +1759,7 @@ class KVOSPolicy:
                     self._touch_mut_borrow(rel)
                     self._touch_file_lru(rel)
                     self.extract_tokens_total += estimate_tokens(str(result.get("updated_content") or ""))
-            new_sig = str(result.get("new_signature") or "").strip()
-            sig_note = f" [A3_SIG: {new_sig}]" if new_sig else ""
-            entry = f"[{tname.upper()} OK] {result.get('summary')}{sig_note}"
+            entry = f"[{tname.upper()} OK] {result.get('summary')}"
             self.round_trace.append(entry)
             self._append_tail_tool_result(tool_call_id, tname, entry)
             return
@@ -1791,7 +1789,7 @@ class KVOSPolicy:
         body = str(result.get("raw_text") or result.get("summary") or json.dumps(with_shown_names(result), ensure_ascii=False))
         self.round_trace.append(f"[TOOL_RESULT {tname}] {cut_at_line(body, 1600, of='this result')}")
         told = changed_files_told(self._changed_by_command(result)) if tname == "terminal" else ""
-        self._append_tail_tool_result(tool_call_id, tname, cut_at_line(body, self._output_chars(3500), of="this result") + told)
+        self._append_tail_tool_result(tool_call_id, tname, cut_at_line(body, self._output_chars(3500), of="this result", more="Narrow the pattern to see them." if tname == "grep_code" else "") + told)
 
     def record_parse_errors(self, errors: Sequence[str]) -> None:
         if errors:

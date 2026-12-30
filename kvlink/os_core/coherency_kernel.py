@@ -708,22 +708,26 @@ class KVOSv3CoherencyKernel:
 
 
 def extract_changed_ast_signature(source: str, changed_symbols: list[str] | None = None) -> str | None:
-    """Extract compact verbatim AST signature for the first changed Python function/method (Wave 1-A A3)."""
+    """Extract compact verbatim AST signature for the first changed Python function/method (Wave 1-A A3).
+
+    `changed_symbols`: names as in `FileDigest.symbols`, such as `Reader.__init__`, or else that of one class would be shown for that of another."""
     if not source:
         return None
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return None
-    wanted = {str(s).split(".")[-1] for s in (changed_symbols or []) if str(s).strip()}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if not wanted or node.name in wanted:
-                args = ast.unparse(node.args)
-                ret = f" -> {ast.unparse(node.returns)}" if node.returns is not None else ""
-                prefix = "async def " if isinstance(node, ast.AsyncFunctionDef) else "def "
-                return f"{prefix}{node.name}({args}){ret}"
-    return None
+    functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    if changed_symbols:
+        symbols = compute_file_digest("source.py", source).symbols
+        begin = {symbols[s].lineno for s in changed_symbols if s in symbols}
+        functions = [n for n in functions if n.lineno in begin]
+    node = next(iter(functions), None)
+    if node is None:
+        return None
+    ret = f" -> {ast.unparse(node.returns)}" if node.returns is not None else ""
+    prefix = "async def " if isinstance(node, ast.AsyncFunctionDef) else "def "
+    return f"{prefix}{node.name}({ast.unparse(node.args)}){ret}"
 
 
 def route_hotswap_regime(

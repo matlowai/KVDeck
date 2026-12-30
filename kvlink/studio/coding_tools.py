@@ -10,7 +10,7 @@ Key Mythos 5.2 fixes built in from Day 1:
 - `try/finally` workspace `(mtime_ns, size)` sweep on every `run_command` (even on
   timeout!) detecting modified, newly created, and deleted files, bumping
   `StudioKernel._file_revisions`, and classifying deltas via 3-hash
-  `behavioral_digest.classify_file_change` (silent cosmetic swap vs Law #15 SBAR notice).
+  `behavioral_digest.classify_file_change`. The model is told where a file that it has was changed (`edit_notes`).
 - Head + tail output truncation so pytest failure summaries & tracebacks at the end
   of stdout/stderr are preserved.
 """
@@ -49,7 +49,7 @@ from kvlink.studio.hidden_output import LEFT_OUT, ends, ends_without
 from kvlink.studio.key_texts import KeyTexts, not_keys
 from kvlink.studio.line_ends import plain
 from kvlink.studio.mcp_connector import stored_keys, without_keys
-from kvlink.studio import asked_tests, found_lines, git_source, last_step, ordinary_harm, round_notes, stopping, undo_marks
+from kvlink.studio import asked_tests, edit_notes, found_lines, git_source, last_step, ordinary_harm, round_notes, stopping, undo_marks
 from kvlink.studio.runs_later import WHY
 from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog, _mark
 from kvlink.studio.stashes import Stashes
@@ -59,10 +59,7 @@ from kvlink.os_core.behavioral_digest import (
     classify_file_change,
     compute_file_digest,
 )
-from kvlink.os_core.coherency_kernel import (
-    extract_changed_ast_signature,
-    format_declarative_tool_notice,
-)
+from kvlink.os_core.coherency_kernel import extract_changed_ast_signature
 from kvlink import git_safe
 from kvlink.edits_made import ALREADY, EditsMade, not_to_make
 from kvlink.folder_walk import LIST_LIMIT, PICTURE_LIMIT, SEARCH_LIMIT, walk_names, walk_place
@@ -328,6 +325,7 @@ class CodingToolbox:
         self._left_running: tuple[list[Any], Optional[_Picture]] = [], None  # terminals of this agent in which something still ran, and the folder as it was then
         self._stood: dict[str, Optional[tuple[int, int]]] = {}  # the files that the model has, as they stood at the last look or when it was told. None: gone
         self.file_digests: dict[str, FileDigest] = {}
+        self._broken: set[str] = set()  # files of which the model was told that they do not parse
         self.stale_edit_count: int = 0
         self._edits_made = EditsMade()
         self.asked: Optional[asked_tests.Seen] = None  # the tests that the request of this run names
@@ -610,6 +608,45 @@ class CodingToolbox:
                         loaded.setdefault(str(b["file"]), (False, re.sub(r"^### BRICK: .*\n", "", str(b.get("content") or ""))))
         return loaded
 
+    def _had(self, rel_posix: str, loaded: Mapping[str, tuple[bool, str]]) -> Optional[str]:
+        """The text that the model has of this file, if it is still at hand: as it is loaded, or as it stood before the command."""
+        whole, text = loaded.get(rel_posix, (False, ""))
+        if rel_posix not in self.last_read_hashes and whole:
+            return text
+        kept = self._texts.get(rel_posix)
+        if kept is None or rel_posix not in self._knows:
+            return None
+        try:
+            text = self.kernel.as_model_reads(rel_posix, kept[0].decode("utf-8", errors="replace"))
+        except CutUnclear:
+            return None
+        return None if self._changed_by_others(rel_posix, text) else text
+
+    def _parses(self, rel_posix: str, before: Optional[str], now: str) -> str:
+        """A sentence if this change broke the file, or mended it. Nothing of one that could not be read before either: a template, or for another Python."""
+        why = edit_notes.why_not_read(rel_posix, now)
+        if not why:
+            again = rel_posix in self._broken
+            self._broken.discard(rel_posix)
+            return " It parses again." if again else ""
+        if rel_posix in self._broken:
+            return f" It still does not parse: {why}."
+        if before is None and not rel_posix.endswith(".py") or before is not None and edit_notes.why_not_read(rel_posix, before):
+            return ""
+        self._broken.add(rel_posix)
+        return f" It {'does not parse' if before is None else 'no longer parses'}: {why}."
+
+    @staticmethod
+    def _new_signature(text: str, old: Optional[FileDigest], new: FileDigest) -> Optional[str]:
+        """How a function is called now that was called otherwise before. One that is new, or changed only inside, is not meant."""
+        was = old.symbols if old is not None else {}
+        other = [n for n, d in new.symbols.items() if d.kind in ("function", "method") and n in was and was[n].d_sig != d.d_sig]
+        return extract_changed_ast_signature(text, other) if other else None
+
+    @staticmethod
+    def _file_changed(rel_posix: str, rev: int, by: str, signature: Optional[str], *more: str) -> str:
+        return "\n".join(filter(None, [f"[file_changed {shown_name(rel_posix)} rev {rev} · {by}]", signature, " ".join(filter(None, map(str.strip, more)))])) + "\n"
+
     def stands_again(self, files: Mapping[str, Optional[bytes]]) -> None:
         """KVDeck itself has exchanged the texts of these files between two tries of the model."""
         self._knows.update({f: "" if data is None else _sha256_text(data.decode("utf-8", errors="replace")) for f, data in files.items()})
@@ -698,24 +735,22 @@ class CodingToolbox:
 
             classification = "CREATED" if old_st is None else "BODY_UNKNOWN"
             should_silent = False
-            changed_syms: list[str] = []
             if old_st is None:
                 created.append(rel_posix)
             elif prev_digest is not None:
                 delta = classify_file_change(prev_digest, new_digest)
                 classification = str(delta["classification"])
                 should_silent = bool(delta["should_silent_swap"])
-                changed_syms = list((delta.get("symbol_changes") or {}).keys())
+            had = self._had(rel_posix, loaded)
+            where = edit_notes.changed_lines(had, shown) if had is not None else ""
+            if rel_posix in self.last_read_hashes:  # a remark or a blank counts too, for whoever quotes or edits
+                should_silent = not self._changed_by_others(rel_posix, shown) or had is not None and not where
             if only_loaded:  # blanks count too, for whoever quotes or edits. A part that still stands in the file is not old
                 # With a save or an Undo in KVDeck the loaded text is the new one already. But what a command such as `cat` has shown of it is not
                 should_silent = rel_posix not in self.read_files and (shown == before if whole else bool(before.strip()) and before.strip() in shown)
                 should_silent = should_silent or rel_posix in self._knows and not self._changed_by_others(rel_posix, shown)
 
-            ast_sig = (
-                extract_changed_ast_signature(shown, changed_syms)
-                if rel_posix.endswith(".py") and not should_silent
-                else None
-            )
+            ast_sig = self._new_signature(shown, prev_digest, new_digest) if not should_silent else None
 
             # Refresh Studio graph & any already-mounted brick (unless frozen mid-turn until checkpoint!)
             try:
@@ -742,18 +777,16 @@ class CodingToolbox:
             if rel_posix not in self.bash_refreshed_files:
                 self.bash_refreshed_files.append(rel_posix)
 
-            # Emit calm Wave 1-A A3_new_notice_sig declarative notice when an already-read file changes non-cosmetically
+            # The model has the old text: it is told where the new one differs
             if (only_loaded or rel_posix in self.last_read_hashes) and not should_silent:
                 if not only_loaded:
                     self.last_read_hashes[rel_posix] = new_hash
                 (of_loaded if only_loaded else notices).append(
-                    format_declarative_tool_notice(
-                        path=rel_posix,
-                        rev=new_rev,
-                        committer=by,
-                        new_signature=ast_sig or f"classification={classification} hash={new_hash}",
-                        blind_mode=False,
-                        preserved_work_note=f"{THE_LOADED_ONE} read_file gives the new one." if only_loaded else SOMEBODY_ELSE if by == ELSEWHERE else "Your orthogonal work stands. Re-read changed spans if needed.",
+                    self._file_changed(
+                        rel_posix, new_rev, by, ast_sig,
+                        f"Changed lines: {where}." if where else "",
+                        self._parses(rel_posix, had, shown) if had is not None or rel_posix in self._broken else "",
+                        f"{THE_LOADED_ONE} read_file gives the new one." if only_loaded else SOMEBODY_ELSE if by == ELSEWHERE else "" if where else "What you have of it is from before that.",
                     )
                 )
 
@@ -853,7 +886,7 @@ class CodingToolbox:
                 return self.grep_code(
                     pattern=str(a.get("pattern") or ""),
                     subdir=str(a.get("subdir") or a.get("path") or a.get("dir") or ""),  # one call in eighteen names the file or folder so
-                    max_matches=int(a.get("max_matches") or 40),
+                    max_matches=int(a.get("max_matches") or 0) or None,
                 )
             if tname == "read_file":
                 return self.read_file(
@@ -951,9 +984,10 @@ class CodingToolbox:
             "mutated_paths": [],
         }
 
-    def grep_code(self, *, pattern: str, subdir: str = "", max_matches: int = 40) -> dict[str, Any]:
-        """Lines that match. All files are looked through; if there are more matches than `max_matches`, every file gets some of them, the
-        likeliest files first (`found_lines.spread`), and the text says how many are left out and in which folders."""
+    def grep_code(self, *, pattern: str, subdir: str = "", max_matches: Optional[int] = None) -> dict[str, Any]:
+        """Lines that match, as they stand in their files. All files are looked through; if there are more matches than `max_matches`, every file gets
+        some of them, the likeliest files first (`found_lines.spread`), and the text says how many are left out and in which folders. Not said: of
+        one file that is named all, else `found_lines.IN_MANY`."""
         if not pattern:
             return {"ok": False, "tool": "grep_code", "error": "pattern is required", "mutated_paths": []}
         try:
@@ -996,24 +1030,25 @@ class CodingToolbox:
                 continue
             if found := [(idx, ln) for idx, ln in enumerate(text.splitlines(), start=1) if rx.search(ln)]:
                 in_file[rel] = found
-        hits, left = found_lines.spread(in_file, rx, max(1, max_matches))
-        raw_out = "\n".join(f"{shown_name(rel)}:{idx}: {line}" for rel, idx, line in hits) if hits else f"(0 matches for {pattern!r})"
+        total, named = sum(map(len, in_file.values())), sub if sub in in_file else ""
+        hits, left = found_lines.spread(in_file, rx, max(1, max_matches or (total if named else found_lines.IN_MANY)))
+        as_text = lambda found: "\n".join(f"{shown_name(rel)}:{idx}:{line}" for rel, idx, line in found)  # noqa: E731
+        raw_out = as_text(hits) if hits else f"(0 matches for {pattern!r})"
+        cut = found_lines.cut(len(hits), in_file, left, named) if left else ""
+        if left and sum(left.values()) < len(cut):  # so few: to show them may take no more room than to say what is missing
+            every, _ = found_lines.spread(in_file, rx, total)
+            if len(whole := as_text(every)) <= len(raw_out) + len(cut):
+                hits, left, raw_out, cut = every, {}, whole, ""
         if sub and not looked:
             raw_out += f"\n(There is no file to search under {shown_name(sub)!r}. Without subdir the whole project is searched.)"
-        total = sum(map(len, in_file.values()))
-        if left:
-            where, _ = found_lines.overview(list(left), 12, left)
-            raw_out += (
-                f"\n[Cut here: {len(hits)} of {total:,} matching lines in {len(in_file):,} files are shown, the likeliest files first. Not shown: "
-                + "; ".join(f"{shown_name(name)} {count:,}" for name, count in where)
-                + ". To see them name a subdir, narrow the pattern, or ask for more with max_matches.]"
-            )
         if too_large:
             raw_out += "\n[Cut here: this folder is too large to search all of it. Name a subdir to search in.]"
         if note := self.kernel.said_of_left_out(ignored, sub, view):
             raw_out += f"\n{note}"
         if waiting:
             raw_out += f"\n(not searched, because the person has to decide about a cut in them: {', '.join(map(shown_name, waiting[:20]))})"
+        if cut:  # the last line: that one stays when the room of the server cuts the result once more (`cut_at_line`)
+            raw_out += f"\n{cut}"
         return {
             "ok": True,
             "tool": "grep_code",
@@ -1224,6 +1259,9 @@ class CodingToolbox:
                 "mutated_paths": [],
                 **({"raw_text": said} if said else {}),  # the model reads the lines as they are, not escaped
             }
+        if old_text == new_text:
+            said = f"Nothing was changed: old_text and new_text are the same, and {shown_name(rel_posix)} stays as it is."
+            return {"ok": False, "tool": "edit_file", "path": rel_posix, "error": said, "raw_text": said, "mutated_paths": []}
         if count > 1:
             return {
                 "ok": False,
@@ -1259,12 +1297,7 @@ class CodingToolbox:
                 updated = ""
         new_digest = compute_file_digest(rel_posix, updated)
         delta = classify_file_change(prev_digest, new_digest)
-        changed_syms = list((delta.get("symbol_changes") or {}).keys())
-        ast_sig = (
-            extract_changed_ast_signature(updated, changed_syms)
-            if rel_posix.endswith(".py") and not delta.get("should_silent_swap")
-            else None
-        )
+        ast_sig = self._new_signature(updated, prev_digest, new_digest)
         self.file_digests[rel_posix] = new_digest
         self.last_read_hashes[rel_posix] = _sha256_text(updated)
         if seen_whole:  # else the rest of the file is still new to the model
@@ -1283,22 +1316,8 @@ class CodingToolbox:
         )
         diff_txt = "\n".join(diff_lines[:60])
         diff_left = f"\n[Cut here: {len(diff_lines) - 60} more lines of the diff are not shown.]" if len(diff_lines) > 60 else ""
-        summary = (
-            f"Edited {shown_name(rel_posix)} (rev {res.get('revision')}, "
-            f"class={delta['classification']}, silent={delta['should_silent_swap']})"
-        )
-        a3_notice = (
-            format_declarative_tool_notice(
-                path=rel_posix,
-                rev=int(res.get("revision") or 1),
-                committer="edit_file",
-                new_signature=ast_sig,
-                blind_mode=False,
-                preserved_work_note="Your orthogonal work stands.",
-            )
-            if ast_sig
-            else None
-        )
+        readable = updated or not beside  # else the person has to decide about a cut first
+        summary = f"Edited {shown_name(rel_posix)}" + (f" ({edit_notes.counts(diff_lines)}).{self._parses(rel_posix, cur_content, updated)}" if readable else "")
         return {
             "ok": True,
             "tool": "edit_file",
@@ -1307,7 +1326,7 @@ class CodingToolbox:
             "classification": delta["classification"],
             "should_silent_swap": bool(delta["should_silent_swap"]),
             "new_signature": ast_sig,
-            "a3_notice": a3_notice,
+            "a3_notice": self._file_changed(rel_posix, int(res.get("revision") or 1), "edit_file", ast_sig) if ast_sig else None,
             "diff": diff_txt,
             "raw_text": f"{summary}\n```diff\n{diff_txt}\n```{diff_left}",
             "summary": summary,
@@ -1362,7 +1381,9 @@ class CodingToolbox:
         self.last_read_hashes[rel_posix] = _sha256_text(content)
         self._knows[rel_posix] = res["content_hash"]
         self.mutated_paths_since_last_test.add(rel_posix)
-        summary = f"Wrote {shown_name(rel_posix)} ({len(content.splitlines())} lines, rev {res.get('revision')}, class={classification})"
+        lines = len(content.splitlines())
+        size = f"new, {lines} lines" if prev_content is None else f"{lines} lines, before that {len(prev_content.splitlines())}"
+        summary = f"Wrote {shown_name(rel_posix)} ({size}).{self._parses(rel_posix, prev_content, content)}"
         return {
             "ok": True,
             "tool": "write_file",

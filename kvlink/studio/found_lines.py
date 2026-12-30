@@ -4,10 +4,12 @@ from __future__ import annotations
 import re
 from typing import Mapping, Optional, Sequence
 
+from kvlink.shown_name import shown_name
 from kvlink.studio import pieces
 from kvlink.text_files import is_program
 
 SHOWN = 220  # characters of a matching line; it is said when a line is longer
+IN_MANY = 40  # matches of a search in several files if no number is given, about 1,200 tokens. Of one file that is named all of them come
 
 
 def overview(names: Sequence[str], lines: int, count: Optional[Mapping[str, int]] = None) -> tuple[list[tuple[str, int]], bool]:
@@ -75,9 +77,19 @@ def spread(in_file: Mapping[str, Sequence[tuple[int, str]]], rx: "re.Pattern[str
     for f in order:
         for i in sorted(taken.get(f, ())):
             number, line = in_file[f][i]
-            line = line.strip()
+            line = line.rstrip()  # what stands in front stays: a model takes the line from here into an edit
             if len(line) > SHOWN:
                 at = max(0, (m.start() if (m := rx.search(line)) else 0) - 60)  # a very long line: the part with the match
                 line = f"{line[at : at + SHOWN]} [characters {at + 1} to {min(len(line), at + SHOWN)} of {len(line)}]" if at else f"{line[:SHOWN]} [first {SHOWN} of {len(line)} characters]"
             out.append((f, number, line))
     return out, {f: n for f in order if (n := len(in_file[f]) - len(taken.get(f, ())))}
+
+
+def cut(shown: int, in_file: Mapping[str, Sequence[object]], left: Mapping[str, int], named: str) -> str:
+    """What is said when matches are left out: how many, of which files, and what shows them. `named`: the search was only in this one file."""
+    total = sum(map(len, in_file.values()))
+    head = f"[Cut here: {shown:,} of {total:,} matching lines"
+    if named:
+        return f"{head} are shown. All of them: max_matches={total}.]"
+    where = "; ".join(f"{shown_name(name)} {count:,}" for name, count in overview(list(left), 12, left)[0])
+    return f"{head} in {len(in_file):,} files are shown, the likeliest files first. Not shown: {where}. To see them, name one file as subdir (of that all are shown), narrow the pattern, or raise max_matches.]"
