@@ -115,7 +115,7 @@ def test_the_code_of_the_program_that_matters(folder: Path, command: str, shown:
 @pytest.mark.parametrize("command", [
     "pytest 1 | tail -1 && echo goes on", "set -e; pytest 1 | tail -1; echo on; false; echo never", 'pytest 1 | cat; echo "${PIPESTATUS[@]} $?"',
     "mkdir -p x/y; echo $_ | cat", "echo a b; echo $_; true | cat", "set -u; true | cat; echo ok", "set -a; X=1; set +a; env | grep -c _kvdeck | cat",
-    "IFS=; true | cat; echo hi", "echo a | | cat", 'echo hi | cat; [[ abc =~ b(c) ]]; echo "${BASH_REMATCH[1]}"', "ps -o args= $$ | cat", "nosuch | cat; echo $LINENO",
+    "IFS=; true | cat; echo hi", "echo a | | cat", 'echo hi | cat; [[ abc =~ b(c) ]]; echo "${BASH_REMATCH[1]}"', "ps -ww -o args= $$ | cat", "nosuch | cat; echo $LINENO",
     "trap 'echo bye' EXIT; echo a | cat", "set -x; echo a | cat", "shopt -s extdebug; echo a | cat; echo b", "set -u; echo $NOPE | cat; echo x", "echo ${NOPE?gone} | cat; echo x", "echo a | cat; exec nosuch", "exec 3>&1; echo z | cat >&3", "echo q | cat; exec pytest 3",
     "sleep 0.1 | cat & wait $!; echo $?", "pytest 1 | tail -1; exit 7", 'bash -c "false | true; echo \\${PIPESTATUS[0]}" | cat',
 ])
@@ -131,6 +131,18 @@ def test_the_command_does_what_it_did(folder: Path, command: str) -> None:
 def test_a_line_that_looks_for_a_test_program_does_not_find_itself(folder: Path) -> None:
     line_ = whose_code.Watch("ps -ww -o args= -p $$ | grep -cE '[j]est|[m]ocha|[t]ox|[r]spec|[p]hpunit'").line
     assert go(folder, line_).stdout == "0\n", "`pkill -f '[j]est'` ended its own shell"
+
+
+@pytest.mark.parametrize("width", [23, 40, 80, 500, 1000, 5000])
+def test_a_list_of_programs_that_is_cut_off_shows_nothing_of_kvdeck(folder: Path, width: int) -> None:
+    watch = whose_code.Watch(f"COLUMNS={width} ps -o args= $$ | cat")
+    shown = watch.clean(go(folder, watch.line).stdout)
+    assert "_kvdeck" not in shown and shown.startswith("bash -lc ") and watch.command.startswith(shown.strip()[9:].rstrip("…"))
+
+
+def test_the_source_of_this_module_is_shown_as_it_is() -> None:
+    text = Path(whose_code.__file__).read_text(encoding="utf-8")
+    assert whose_code.as_given(text) == text
 
 
 def test_a_folder_with_a_space(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:

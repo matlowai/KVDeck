@@ -153,7 +153,12 @@ def out_of_memory() -> Optional[int]:
 
 def as_given(text: str) -> str:
     """The line of a shell as the agent gave it, wherever the system shows it: that of this command, or of another one that runs beside it."""
-    return re.sub(r"_kvdeck_i=\(0\) .*?' EXIT;fi;", "", text) if "_kvdeck_i" in text else text
+    if "_kvdeck_i=(0) " not in text:
+        return text
+    begins = _SHELL[: _SHELL.index("FILE")]
+    # Where `ps` cuts its lines, often at 80 characters, the end is missing, and nobody can tell which command stood behind it
+    cut = lambda m: "…" if begins.startswith(m[0]) or m[0].startswith(begins) else m[0]  # noqa: E731  # and not the text of this file
+    return re.sub(r"_kvdeck_i=\(0\) .*", cut, re.sub(r"_kvdeck_i=\(0\) .*?' EXIT;fi;", "", text))
 
 
 @dataclass(frozen=True)
