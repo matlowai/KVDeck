@@ -1052,10 +1052,10 @@ class FrontStore:
                 good = [v for v in good if v[1]["front"] not in taken] or [v for v in good if v[1]["front"] == now]
                 if not good:
                     return  # the same front as another brick: they would hide each other
-                # On the server already first, then the one with the fewest strangers, then the one that knows most of the
+                # On the server already first (the one in use may be there for the chat only, or for the agent), then the one with the fewest strangers, then the one that knows most of the
                 # joined files, then the one in use.
                 good.sort(key=lambda v: (
-                    v[1]["front"] != now and (bid, v[1]["front"]) not in spare, unread(bid, v[1]),
+                    not (held(bid, v[0]) if held else v[1]["front"] == now or (bid, v[1]["front"]) in spare), unread(bid, v[1]),
                     -len(front_ids(v[1]) & set(joined)),
                 ))
             if not good:

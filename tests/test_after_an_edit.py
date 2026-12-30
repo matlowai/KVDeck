@@ -474,6 +474,7 @@ def run_of(k: StudioKernel, steps: int, room: int = 10**9) -> tuple[Any, list]:
 
 def test_a_run_of_20_steps_reads_the_text_once(k: StudioKernel, server: Server) -> None:
     setting(k, "text")
+    run_of(k, 1)  # its own copies are there before the edit
     edit(k)
     k.read_changed_files()
     policy, sent = run_of(k, 20)

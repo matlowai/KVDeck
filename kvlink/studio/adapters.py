@@ -1910,7 +1910,7 @@ class HeliosAdapter:
                 return text
         before = 0
         if system_prompt is not None:
-            chat = [{"role": "system", "content": system_prompt}, {"role": "user", "content": "hello"}]
+            chat = [{"role": "system", "content": _untagged(system_prompt)}, {"role": "user", "content": "hello"}]
             ids, hello = self._count_tokens(messages=chat, add_generation_prompt=True), self._count_tokens(prompt="hello")
             if ids is None or hello is None or hello[0] not in ids:
                 return text
@@ -3462,11 +3462,12 @@ class HeliosAdapter:
             return {"ok": True, "status": 200, "evicted": 0}
         # Only exact IDs are safe. Prefixes also match siblings such as api_helpers.
         expected_pages = 0
+        was: dict[str, Any] = {}
         with self._cache_lock:
             for hid in handles:
                 key = self._id_to_key.get(hid)
                 if key is not None:
-                    cached = self._extracted_cache.get(key)
+                    cached = was[hid] = self._extracted_cache.get(key)
                     if cached is not None:
                         expected_pages += _coerce_nonneg_int(cached.get("pages"), 0)
         before = self.metrics()
@@ -3478,8 +3479,13 @@ class HeliosAdapter:
                 self._found.pop(h, None)
         st, res = self._post("/v1/kv/evict", {"brick_ids": handles, **ALSO_ON_DISK}, timeout=30)
         if st == 200:
-            self.invalidate_cache_ids(handles, retired=True)
-        elif st < 500:  # it has refused, and they are as they were
+            with self._cache_lock:  # another join may have stored one of them again meanwhile. That one is there, and has to be known, or nobody ever takes it off
+                again = {h for h in handles if (key := self._id_to_key.get(h)) and self._extracted_cache.get(key) is not was.get(h)}
+            self.invalidate_cache_ids([h for h in handles if h not in again], retired=True)
+        else:  # nobody reads them any more, so the next join asks for it again. Else what was hidden just then would stay there after the end of KVDeck too
+            with self._reader_lock:
+                self._managed.update(unsure)
+        if st != 200 and st < 500:  # it has refused, and they are as they were
             with self._cache_lock:
                 for hid, was in unsure.items():
                     self._away.pop(hid, None)

@@ -757,6 +757,8 @@ def test_a_refusal_costs_the_agent_no_other_try(k: StudioKernel, monkeypatch: py
             k.mount_file(b["file"])
         return sent
 
+    list(CodingAgentRunner(k, mode="kv_os", model_id="qwen4").run("What is here?"))
+    k.kept.drop(k.kept.handles())  # the copies of the chat would leave first, in the first of the two only
     on = tried("Look at elm.md")
     off(k)
     plain = tried("Look at elm.md")

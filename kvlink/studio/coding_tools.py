@@ -356,7 +356,16 @@ class CodingToolbox:
         self.moved_files: set[str] = set()  # those of them that the agent itself then deleted, moved or gave another chapter
 
     def tool_specs(self, *, include_kv_tools: bool = False) -> list[dict[str, Any]]:
-        """Return canonical tool specs; Legacy hides `kv_*` tools while sharing identical coding tools."""
+        """Those that may run here. Legacy hides `kv_*` tools while sharing identical coding tools."""
+        specs = self.every_tool(include_kv_tools=include_kv_tools)
+        if self.allowed_tools is not None:
+            return [spec for spec in specs if spec["name"] in self.allowed_tools]
+        return specs
+
+    @staticmethod
+    def every_tool(*, include_kv_tools: bool = False) -> list[dict[str, Any]]:
+        """Nothing in here may depend on a setting, a run or a project: it stands in front of the agent's stored files, and another word stores them all
+        anew (`agent_policy.front_with_tools`)."""
         specs: list[dict[str, Any]] = [
             {
                 "name": "list_files",
@@ -486,8 +495,6 @@ class CodingToolbox:
                     },
                 },
             ])
-        if self.allowed_tools is not None:
-            return [spec for spec in specs if spec["name"] in self.allowed_tools]
         return specs
 
     # ------------------------------------------------------------------

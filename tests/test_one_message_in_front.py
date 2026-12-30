@@ -1,5 +1,5 @@
-"""The chat and the coding agent share one message in front of the stored files: each file is stored once, and what is said to the
-agent stands behind the files, in its own requests only. The real kernel and client against a pretended server. No GPU.
+"""The chat has its own message in front of the stored files, the coding agent the same one with its tools (test_two_fronts.py). What else is said
+to the agent stands behind the files, in its own requests only. The real kernel and client against a pretended server. No GPU.
 """
 from __future__ import annotations
 
@@ -10,11 +10,12 @@ from typing import Any, Iterator
 import pytest
 
 from kvlink.studio.agent_policy import CodingAgentRunner
-from kvlink.studio.kernel import STUDIO_SYS_PROMPT, StudioKernel
+from kvlink.studio.kernel import AGENT_FRONT, STUDIO_SYS_PROMPT, StudioKernel
 
 import test_on_save as t
 
-ORDERS = ("You are an autonomous coding agent", "immediately emit your first", "<tools>\n{", '"name": "edit_file"', '"name": "run_command"', "<function={function-name}>")
+ORDERS = ("You are an autonomous coding agent", "immediately emit your first")
+TOOLS = ("<tools>\n{", '"name": "edit_file"', '"name": "run_command"', "<function={function-name}>")
 
 
 @pytest.fixture()
@@ -52,24 +53,27 @@ def said(request: dict, *roles: str) -> str:
     return "\n".join(str(m.get("content") or "") for m in request["messages"] if m["role"] in roles)
 
 
-def test_a_change_between_chat_and_agent_stores_nothing_again(k: StudioKernel) -> None:
+def test_a_change_between_chat_and_agent_stores_a_file_once_for_each(k: StudioKernel) -> None:
     joined = list(k.server.joined[-1])  # type: ignore[attr-defined]
-    for request in agent(k, ("grep_code", {"pattern": "LIMIT"})):
-        assert request["bricks"] == joined and request["tail_only"]
+    its_own = [r["bricks"] for r in agent(k, ("grep_code", {"pattern": "LIMIT"})) if r["tail_only"]]
+    assert len(its_own) == 2 and its_own[0] == its_own[1] and not set(joined) & set(its_own[0])
+    assert {b["chat_prefix_system"] for b in k.stored} == {AGENT_FRONT} and len(k.stored) == len(joined)  # type: ignore[attr-defined]
+    k.stored.clear()  # type: ignore[attr-defined]
     t.ask(k)
     assert k.sent[-1]["bricks"] == joined  # type: ignore[attr-defined]
     agent(k)
-    assert k.stored == []  # type: ignore[attr-defined]
+    assert k.stored == []  # type: ignore[attr-defined]  # not even the list of names
 
 
 def test_after_the_agent_the_chat_hears_nothing_of_its_orders(k: StudioKernel) -> None:
     before = k._build_tools_prompt_block()
     agent(k, ("write_file", {"path": "ash.py", "content": t.text("ash", 7)}))
     t.save(k, "birch", 8)
+    k.stored.clear()  # type: ignore[attr-defined]
     t.ask(k)
     assert k.stored and {b["chat_prefix_system"] for b in k.stored} == {STUDIO_SYS_PROMPT}  # type: ignore[attr-defined]
     heard = said(k.sent[-1], "system", "user", "assistant")  # type: ignore[attr-defined]
-    assert not [w for w in ORDERS if w in heard]
+    assert not [w for w in (*ORDERS, *TOOLS) if w in heard]
     assert k._build_tools_prompt_block() == before and "read_file(" not in before.replace("_workspace_file(", "")
 
 
@@ -82,7 +86,8 @@ def test_the_agent_is_told_once_behind_the_files_and_before_the_task(k: StudioKe
     for word in ORDERS:
         assert first[0].count(word) == 1 and first[0].index(word) < first[0].index("### ACTIVE USER REQUEST"), word
     names = {tool["function"]["name"] for tool in requests[0]["tools"]}
-    assert all(f'"name": "{n}"' in first[0] for n in names) and "edit_file" in names  # a tool that is only declared is not seen
+    assert all(AGENT_FRONT.count(w) == 1 and w not in first[0] for w in TOOLS)  # they stand in front of the files, once
+    assert all(f'"name": "{n}"' in AGENT_FRONT for n in names) and "edit_file" in names  # a tool that is only declared is not seen
 
 
 def test_without_stored_files_it_is_told_in_the_usual_place(k: StudioKernel) -> None:

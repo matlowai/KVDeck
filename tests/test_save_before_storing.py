@@ -161,6 +161,9 @@ def test_who_does_not_ask_for_it_waits_as_before(k) -> None:
 
 
 def test_a_save_while_the_agent_works_is_in_its_next_step(k) -> None:
+    list(k.run_coding_agent_turn("Look.", context_mode="kv_os"))  # the agent's first question stores the files behind its tools
+    assert until(lambda: done(k)) and limits(k) == ["10", "10", "10"]
+    k.server.bodies.clear()
     k.server.steps = [change(k, 42, "ash.py"), ("list_files", {})]
     steps = 0
     for event, _ in k.run_coding_agent_turn("Go.", auto_approve_writes=True, auto_approve_commands=True, context_mode="kv_os"):

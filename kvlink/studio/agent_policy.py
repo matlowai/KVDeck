@@ -38,9 +38,11 @@ from kvlink.join_table import pack_cohesive_files
 from kvlink.os_core.coherency_kernel import route_hotswap_regime
 from kvlink.os_core.rituals_and_semantic_ch3 import semantic_probe_key
 from kvlink import written_calls
+from kvlink.front_message import FRONT_MESSAGE
 from kvlink.refused_call import MOST_REFUSALS, for_the_model, for_the_person
 from kvlink.shown_name import shown_name, with_shown_names
 from kvlink.studio.adapters import (
+    HeliosAdapter,
     CloudAdapter,
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
@@ -390,6 +392,14 @@ def render_qwen_tools_system_prompt(base_sys: str, openai_tools: Sequence[Mappin
     return "\n".join(lines)
 
 
+def front_with_tools(message: str, tools: Optional[Sequence[Mapping[str, Any]]] = None) -> str:
+    """What stands in front of the files that are stored for the coding agent: `message` and the list of its tools, in the system's turn. Without `tools` all it can have.
+
+    The list stood behind the files, in the person's turn. Qwen4 then wrote the first call as text in 90 of 1,440 replies, with 41,000 to 107,000 tokens of files (December 29, 2026).
+    """
+    return render_qwen_tools_system_prompt(message, tools if tools is not None else format_openai_tools(CodingToolbox.every_tool(include_kv_tools=True)))
+
+
 def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str, native_tools: bool = False) -> str:
     if not specs:
         return ("You are a coding assistant in KVDeck. The person has switched off all tools for this question: you can read no further file, change nothing "
@@ -697,7 +707,7 @@ class KVOSPolicy:
         self.tool_specs: list[dict[str, Any]] = [dict(sp) for sp in tool_specs]
         self.openai_tools: list[dict[str, Any]] = format_openai_tools(self.tool_specs)
         self._use_native_tools: bool = bool(self.openai_tools and adapter_sends_native_tools(kernel.adapter))
-        # Only real KV bricks replace the system message, so only behind them the orders and the tool list are written out.
+        # Only real KV bricks replace the system message, so only behind them the orders and, if they do not stand in front (`_own_front`), the tools are written out.
         self._tools_in_bricks: bool = bool(
             self._use_native_tools and getattr(kernel.adapter, "supports_kv_bricks", False)
         )
@@ -725,12 +735,14 @@ class KVOSPolicy:
         if not trial_id and (self.tool_specs or not narrowed) and (own := project_python.line(kernel.workspace_root)):
             self._sys_prompt = f"{self._sys_prompt}\n\n{own}"
         self._own_words, self.notes = self._sys_prompt, ProjectNotes(project_notes)
-        self._put_notes_behind()
-        self._own_front: Optional[str] = None  # what stands in front of the stored files. None: the chat's message, for all alike
+        # What stands in front of the stored files. The same for every question and every start, also when the person allows fewer tools: that is said behind the
+        # files. None: as for the chat, for a server that holds one copy of a file, which would be stored anew with every change between the two
+        self._own_front: Optional[str] = front_with_tools(FRONT_MESSAGE) if isinstance(kernel.adapter, HeliosAdapter) and adapter_sends_native_tools(kernel.adapter) else None
         if trial_id and self._tools_in_bricks:  # a comparison stores its files anew, so that none of its sides finds them there
-            from kvlink.studio.kernel import STUDIO_SYS_PROMPT  # here, because that module loads this one
-
-            self._own_front = f"Comparison session {trial_id}. {STUDIO_SYS_PROMPT}"
+            session = f"Comparison session {trial_id}. {FRONT_MESSAGE}"
+            self._own_front = front_with_tools(session, self.openai_tools) if self._own_front else session
+        self._front_tokens = estimate_tokens(self._own_front or "")  # in none of the files' counts
+        self._put_notes_behind()
         from kvlink.os_core.ast_mount import ASTSymbolIndex  # here, because that module loads kvlink.studio
 
         self._ast_index = ASTSymbolIndex(kernel.workspace_root, read=kernel._text_for_search, cut_state=kernel._cut_state, left_out=kernel.left_out_for_models)
@@ -791,7 +803,7 @@ class KVOSPolicy:
         self._sys_prompt = self._own_words + self.notes.text
         self._orders: str = (
             render_qwen_tools_system_prompt(self._sys_prompt, self.openai_tools)
-            if self._tools_in_bricks
+            if self._tools_in_bricks and "\n<tools>\n" not in (self._own_front or "")
             else self._sys_prompt
         )
 
@@ -2212,7 +2224,7 @@ class KVOSPolicy:
             mounted_files=mounted_files,
             files=files | self._opening_files,
             joined=gpu_ids,
-            safe_tokens=(brick_tokens if supports_kv else as_file(brick_tokens)) + as_file(opening) + sure(tail_tokens - opening),
+            safe_tokens=(brick_tokens if supports_kv else as_file(brick_tokens)) + as_file(opening + (self._front_tokens if will_tail_only else 0)) + sure(tail_tokens - opening),
             kept_at=kept_at,
         )
 
@@ -2805,7 +2817,7 @@ class CodingAgentRunner:
         if view.horizon_rank is not None or view.strip_summaries:
             return None  # for such a conversation joining would store files anew, also on a full card
         self.policy.start_request("")
-        req = self.policy.compose(self.kernel.sync_kv(view=view, skip_mount=True, picture=False))
+        req = self.policy.compose(self.kernel.sync_kv(view=view, skip_mount=True, picture=False, system_prompt=self.policy._own_front))
         text = kept_start.one_message(req.messages) if req.brick_ids and req.kept_at else None
         if text is None or estimate_tokens(text[:req.kept_at[0]]) < kept_start.WORTH_KEEPING:
             return None

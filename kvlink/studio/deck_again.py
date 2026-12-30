@@ -104,7 +104,7 @@ class DeckAgain:
                 if b.get("tier") not in ("T3", "W0") and b.get("ttl_turns") is None and b.get("id") != "t0_repo_anchor" and not b.get("auto_generated")
                 and not k._is_other_threads_brick(b, k.active_thread_id)
             ]
-            said = json.dumps({"thread": k.active_thread_id, "bricks": rows}, ensure_ascii=False)
+            said = json.dumps({"thread": k.active_thread_id, "bricks": rows, **({"for": "agent"} if k.stores_for_agent() else {})}, ensure_ascii=False)
             if said == self._last:
                 self._unwritten = False
                 return
@@ -123,6 +123,8 @@ class DeckAgain:
             return None
         if not isinstance(said, dict) or said.get("thread") != k.active_thread_id or not isinstance(said.get("bricks"), list):
             return None
+        if said.get("for") == "agent":
+            k.store_for_agent()
         return [r for r in said["bricks"] if _is_row(r)]
 
     def ids(self) -> set[str]:

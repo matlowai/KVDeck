@@ -87,8 +87,10 @@ def test_the_answer_does_not_wait_for_the_storing(k) -> None:
     now = {b["file"]: b["helios_brick_id"] for b in k.active_bricks if b.get("file")}
     assert all(k._active_helios_ids[b["id"]] == b["helios_brick_id"] and k.texts[b["helios_brick_id"]] == "42" for b in k.active_bricks if b.get("file")) and len(now) == 3
     assert "stored on the model server" not in build_overview_snapshot(k)["workspace"]["idle_work"]
-    ask(k)
+    go(k)
     assert limits(k) == ["42"] * 3 and in_front(k) == ["42"] * 3  # the question stored nothing
+    ask(k)
+    assert limits(k) == ["42"] * 6 and in_front(k) == ["42"] * 3  # the chat has copies of its own, and they were not made before it asked
 
 
 def test_a_question_that_comes_first_gets_the_new_text(k) -> None:
@@ -237,7 +239,7 @@ def test_with_saved_files_stored_at_once_nothing_is_stored_twice(tmp_path, monke
     go(k, change(k))
     assert until(lambda: done(k) and not k.on_save.waits)
     time.sleep(0.4)
-    ask(k)
+    go(k)
     assert limits(k) == ["42"] * 3
     k.close()
 

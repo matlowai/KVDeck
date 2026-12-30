@@ -210,6 +210,7 @@ from kvlink.studio.agent_policy import (
     DEFAULT_CONTEXT_MODE,
     VALID_CONTEXT_MODES,
     aggregate_cached_tokens,
+    front_with_tools,
     normalize_model_round_receipt,
     validate_context_mode,
 )
@@ -222,7 +223,8 @@ VALID_COMMENT_CATEGORIES: tuple[str, ...] = ("continuity", "voice", "pacing", "s
 
 SKIP_DIRS: set[str] = {".git", "__pycache__", "node_modules", ".venv", ".kvstudio", "dist", "build"}
 
-STUDIO_SYS_PROMPT = FRONT_MESSAGE
+STUDIO_SYS_PROMPT = FRONT_MESSAGE  # in front of the files that are stored for the chat
+AGENT_FRONT = front_with_tools(FRONT_MESSAGE)  # and for the coding agent. Each file has its own stored copy for either, made when it is first asked for
 
 def _describe_tool_args(schema: Any) -> str:
     """`door?: a|b, ref` — argument names (`?` = optional), with the allowed values where the schema limits them."""
@@ -751,6 +753,8 @@ class StudioKernel:
         self._not_forgotten: dict[str, str] = {}  # brick versions that the model server still holds after a Forget -> title
         self.elsewhere: Optional[Elsewhere] = None
         self.step_ms: deque[float] = deque(maxlen=50)  # how long the last steps took that ended with a tool call
+        self._map_body = ""  # hash of the list of names, as joined last
+        self._front_of: dict[str, str] = {}  # conversation -> what stood in front of the files at its last question; "": at the last one of all (`_front_now`)
         self._parked: dict[str, str] = {}  # bricks that left the deck and are still on the model server: id -> handle (kept.py)
         self._spares: dict[str, tuple[str, str, str]] = {}  # handles of second versions: handle -> (id, front, body)
         self._front_timer: Optional[threading.Timer] = None
@@ -779,7 +783,9 @@ class StudioKernel:
         self._asked_in_a_row = 0  # questions since the last repair, while files wait for one
         self._closed = False
         self.deck: Optional[DeckAgain] = None  # what comes back after a restart
-        self._doing = threading.local()  # of this thread: whether an agent works in it (`steps_of_an_agent`), and `quietly`
+        # of this thread: whether an agent works in it (`steps_of_an_agent`), and `quietly`. `storing_for`: the front of the join that it does now, as a hash;
+        # what is joined with another one may leave for it (`Kept.leaving`). Another join at the same moment has its own
+        self._doing = threading.local()
         self._pending_patch_ids: set[str] = set()
         self._brick_rev_ledger: dict[str, tuple[int, Optional[str]]] = {}  # brick id -> (highest rev, its text hash)
         self._last_mounted_brick_ids: list[str] = []
@@ -8584,10 +8590,13 @@ class StudioKernel:
             }
         else:
             notes = {}
+        opening = _content_hash(system_prompt)
+        with self._lock:  # another join, or the look at what is kept, changes these books meanwhile
+            spare = {v[:2] for h, v in self._spares.items() if self.kept.opening(h) in ("", opening)}
         plan = self._fronts.plan(
             bricks, bodies, slot0, texts, **notes, stored=(lambda i, front: has(i, bodies[i], front)) if has else None,
             may_see=lambda p, text: (p["id"], p["sha"]) == first or self._piece_visible(p, text, view), top=top, remember=remember, own_slot0=own_slot0,
-            joined_before=joined_before, again=again, waiting=waiting, spare={v[:2] for v in self._spares.values()},
+            joined_before=joined_before, again=again, waiting=waiting, spare=spare,
             late_text=late_text, only_text=getattr(self._doing, "only_text", False), **pieces,
         )
         return plan, texts
@@ -9193,6 +9202,8 @@ class StudioKernel:
         with self._lock:  # a part was forgotten, and the file itself is still loaded: then the file is not forgotten
             still = {f for b in (*self.active_bricks, *self.vault_bricks.values()) for f in _files_itself(b)} & names
         row = row_of(names, notes.texts, how.at)
+        # Before it is written down: `Elsewhere._listen` hears of that at once, took it for the Forget of another KVDeck and did all of it a second time beside this one
+        self.elsewhere.mine(() if part else names, out_at, title, [(n, p) for n in names for p in part or [""]])
         if still or not names:
             notes = row = None
             rest = names - still if brick.get("members") else names  # of a group: the files that are loaded in no other way
@@ -9200,7 +9211,6 @@ class StudioKernel:
                 self.emit("notice", {"text": f"{shown_name(title)}: that it is forgotten could not be written down ({why}). Another KVDeck that has it loaded keeps it.", "brick_id": brick_id})
         elif why := self.forgotten_since.write(names, out_at, row, part, last=True):
             left["talks"] = f"kept conversations of `kvdeck chat` and snapshots, which could load it and its notes again ({why})"
-        self.elsewhere.mine(() if part else names, out_at, title)
         if names and (why := self.forgotten_since.talks().theirs()):
             self.emit("notice", {"text": forgotten_since.not_heard(title, why), "brick_id": brick_id})
         if under := sorted(self._under_an_old_name(files, names)):
@@ -10974,13 +10984,47 @@ class StudioKernel:
         self.emit("state_sync", {"reason": "kv_moved"})
 
     def _drop_old_copies(self) -> None:
-        """Let go of copies in the computer's memory whose file has changed or left."""
+        """Let go of copies in the computer's memory whose file has changed or left, or was hidden by hand in the rules."""
+        view = self.resolve_view(None, actor="agent") if self._in_memory else None
         with self._lock:
             self._in_memory -= set(self._active_helios_ids.values())  # back on the card
-            old = self._in_memory - {str(v.get("helios_brick_id")) for v in self.vault_bricks.values()}
+            here = {str(v.get("helios_brick_id")): v for v in self.vault_bricks.values()}
+            old = {h for h in self._in_memory if h not in here or view is not None and not self._is_other_threads_brick(here[h]) and not self._brick_visible(here[h], view)}
             self._in_memory -= old
+            for h in old & here.keys():
+                here[h]["residency"] = "TEXT_ONLY"
+                for key in ("helios_brick_id", "last_mount_source", "state_kind", "ram_bytes"):
+                    here[h].pop(key, None)
         for h in old:
             self.adapter.evict_brick(h, exact=True)
+
+    def _goes_in_front(self, message: Optional[str]) -> None:
+        """A question of the chat or of the coding agent says what stands in front of its files. Whatever is stored until the next one (a saved file, the
+        quiet time, a restart) is stored for the same of the two."""
+        if message not in (STUDIO_SYS_PROMPT, AGENT_FRONT):
+            return
+        with self._lock:
+            new = self._front_now() != message
+            self._front_of.update({str(self.active_thread_id): message, "": message})
+        if new and self.deck is not None:
+            self.deck.note()  # for the next start
+
+    def _front_now(self) -> str:
+        if not isinstance(self.adapter, HeliosAdapter):  # it holds one copy of a file, for both
+            return STUDIO_SYS_PROMPT
+        with self._lock:
+            return self._front_of.get(str(self.active_thread_id)) or self._front_of.get("") or STUDIO_SYS_PROMPT
+
+    def stores_for_agent(self) -> bool:
+        return self._front_now() == AGENT_FRONT
+
+    def store_for_agent(self) -> None:
+        """The coding agent asks next, as far as one can know: a terminal, or a start after its last question. What is stored before that is stored for it."""
+        with self._lock:
+            self._front_of.setdefault("", AGENT_FRONT)
+
+    def front_hash(self) -> str:
+        return _content_hash(self._front_now())
 
     def _keep_spare(self, brick_id: str, handle: Optional[str]) -> None:
         """Note the handle a brick had until now, before another front takes its place."""
@@ -10997,7 +11041,7 @@ class StudioKernel:
             good = self.kept.may_stay(self._spares)
             self._spares = {
                 h: v for h, v in self._spares.items()
-                if h not in use and self.kept.remembered(*v[:2]) and self.kept.second(self._active_helios_ids.get(v[0]) or self._parked.get(v[0]), v[1]) and (plan.resident is None or h in plan.resident or h in plan.handles)
+                if h not in use and (v[2] == self._map_body if v[0] == bf.MAP_ID else self.kept.remembered(*v[:2])) and self.kept.second(self._active_helios_ids.get(v[0]) or self._parked.get(v[0]), v[1], self.kept.opening(h)) and (plan.resident is None or h in plan.resident or h in plan.handles)
                 and good.get(h, v[0] in self.vault_bricks or v[0] in self._joined_bodies) and self._joined_bodies.get(v[0], v[2]) == v[2]
             }
             if self.kept.few():
@@ -11023,6 +11067,8 @@ class StudioKernel:
         once more that of the files the question points at (see `_asked_along`).
         `picture`: False for a caller that does not show the card. Making it (`get_vram_map_snapshot`) takes 0.04 to 0.15 seconds, and the question waits.
         """
+        if override_bricks is None:  # not a helper with a deck of its own
+            self._goes_in_front(system_prompt)
         self.elsewhere.look(sync=False)
         if self._not_forgotten or self.forget_left.away:
             self._finish_forgetting()
@@ -11088,9 +11134,14 @@ class StudioKernel:
                         # A question that has joined nothing, and the deck does not come to rest: it goes on without stored files, and what
                         # has been loaded by now goes along as text. Nothing is published, so the files of the others stay
                     else:
+                        if plan.resident is not None:  # and what another join has stored since this one looked: that is not lost
+                            with adapter._cache_lock:
+                                plan.resident |= adapter._id_to_key.keys()
                         self.kept.follow(result["brick_meta"], plan.resident)
+                        # Of two joins at the same moment, one for the chat and one for the agent, the later one may have put its files into the books
+                        # already. They are no second versions then, and its question is on its way with them
                         published = [m["helios_brick_id"] for m in result["brick_meta"]] + [
-                            *self._parked_handles(plan), *self._spare_handles(plan)
+                            *self._active_helios_ids.values(), *self._parked_handles(plan), *self._spare_handles(plan)
                         ]
             return result
         except ForgottenMeanwhile as e:
@@ -11148,6 +11199,7 @@ class StudioKernel:
         finally:
             with self._lock:
                 self._syncs -= 1
+            storing, self._doing.storing_for = getattr(self._doing, "storing_for", ""), ""
             if plan is not None:
                 plan.adapter.finish_plan(plan, self, published)
                 if published is not None:
@@ -11161,7 +11213,11 @@ class StudioKernel:
             stored.again.append(why)
         if refused:
             override_bricks = None  # they are on the bus by now, and some of them leave it
-            self.make_room(refused=refused)
+            self._doing.storing_for = storing  # what is joined for the other one of chat and agent leaves before any file does
+            try:
+                self.make_room(refused=refused)
+            finally:
+                self._doing.storing_for = ""
         quiet = getattr(self._doing, "repair", False) or getattr(self._doing, "idle", False)
         # Before it is given up, it is the turn of this one: other questions move no files while it runs. Quiet work holds up nobody.
         with self._room_lock if why == "the deck changed" and tries <= 1 and not quiet else contextlib.nullcontext():
@@ -11568,7 +11624,7 @@ class StudioKernel:
             eff_sp_for_key = (
                 str(system_prompt)
                 if (system_prompt is not None and str(system_prompt).strip())
-                else STUDIO_SYS_PROMPT
+                else self._front_now()
             )
             with self._lock:
                 pre_sig = tuple(
@@ -11734,8 +11790,8 @@ class StudioKernel:
             pending_edit_ctx = self._pending_edit_context
             if not ahead:
                 self._pending_edit_context = None
-            # The chat, the coding agent and the work ahead share one message in front, so that each file is stored once.
-            eff_sys_prompt = str(system_prompt) if system_prompt is not None and str(system_prompt).strip() else STUDIO_SYS_PROMPT
+            eff_sys_prompt = str(system_prompt) if system_prompt is not None and str(system_prompt).strip() else self._front_now()
+            self._doing.storing_for = "" if is_narrowed_view or ahead else _content_hash(eff_sys_prompt)
 
         user_bricks = [b for b in gpu_bricks if b.get("tier") != "T0"]
         no_slot0 = False
@@ -11861,7 +11917,11 @@ class StudioKernel:
                     self._active_brick_keys[b["id"]] = cur_key
                     self._handle_keys[new_hid] = cur_key
                     if str(b["id"]) in fronts:
-                        self.kept.note(new_hid, b, fronts[str(b["id"])][1])
+                        self.kept.note(new_hid, b, fronts[str(b["id"])][1], cur_key[2] if eff_sys_prompt in (STUDIO_SYS_PROMPT, AGENT_FRONT) else "")
+                    elif b["id"] == bf.MAP_ID and fronts and not is_narrowed_view and eff_sys_prompt in (STUDIO_SYS_PROMPT, AGENT_FRONT):
+                        # Without its list of names the other copies would be read again behind it after the next edit, though the server says it has their text
+                        self._map_body = _content_hash(_format_brick_body(b))
+                        self.kept.note(new_hid, b, {"front": "root", "body": self._map_body, "slot0": next(iter(fronts.values()))[1]["slot0"], "files": []}, cur_key[2])
 
                 if is_patch_pending or content_changed:
                     mutated_indices.append(slot_idx)
@@ -17029,6 +17089,7 @@ class StudioKernel:
                                     model_id=model_id,
                                     view=chat_view,
                                     skip_mount=adapter_supports_brick_ids,
+                                    system_prompt=STUDIO_SYS_PROMPT,
                                     for_question=True,
                                     asker=asker,
                                 )

@@ -1,4 +1,4 @@
-"""What stands in front of every stored file: in KVDeck Studio for the chat and the coding agent alike, and in `kvdeck chat`."""
+"""What stands in front of every stored file: for the chat this alone, for the coding agent also the list of its tools (`agent_policy.front_with_tools`)."""
 
 # It is part of what the files are stored behind: with another text all of them are stored once more, for everybody. Its wording decides
 # how long a model thinks before an open answer. In the Studio the one before, with a warning never to fabricate, made it 2.4 times as

@@ -231,6 +231,7 @@ def test_switched_off_between_two_steps_of_an_answer(k: StudioKernel, monkeypatc
 
 def test_a_run_of_the_coding_agent_keeps_the_files_it_began_with(k: StudioKernel, server: Server, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     some(k)
+    run_of(k, 1)  # its own copies are there before the edit
     speed(monkeypatch, sizes(k)["same"])
     edit(k)
     policy, steps = run_of(k, 4)

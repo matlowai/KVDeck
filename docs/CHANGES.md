@@ -2,6 +2,14 @@
 
 The short list, newest first. For everything else there is the [commit log](https://github.com/matlowai/KVDeck/commits/main). No version numbers here: the package has said `0.5.1` since early December, and nothing has been released since. Update with `pip install -U --force-reinstall "git+https://github.com/matlowai/KVDeck.git"`.
 
+## December 30, 2026
+
+- **The coding agent now makes its first tool call right with many files loaded.** With 40,000 to 100,000 tokens of files Qwen4-35B-A3B sometimes wrote it as plain text, and KVDeck had to ask again: 20 of 480 first answers for five real tasks, and none of 480 now. The list of the agent's tools stood behind your files; now it stands in front of them. The chat gets exactly what it got before.
+  - So the chat and the agent each have their own stored copy of a file. Files that you load before your first question in a project are stored for the chat; after that nothing is stored for the one that you do not use. The first time you change from one to the other after a start of KVDeck, the model server reads your files once more: the first word comes after 1 second with 16,000 tokens of files, 5 with 77,000 and 17 with 244,000, and not after 0.2 to 0.5. After that you can change back and forth, and nothing is read again, unless you have switched off "Keep files that you take out ready".
+  - A changed file is read again for each of the two when you ask there. If the change took lines away, the files stored after it are too, for the one in use in the quiet time, for the other with its next question: 9 seconds with 244,000 tokens and a line gone from the file in the middle.
+  - On a full card the copies of the one that you are not using leave first, before any of your files, so as many files stay loaded as until now. Where both do not fit, each change reads the files once more (4.5 seconds with 77,000 tokens). Forget, hide and cut take the text out of both.
+- **What you forget or hide leaves the model server in rare cases where it stayed until now:** when the server refused at that moment, when a question was being put together just then or another one stored the file again at that very moment, and when a file in the computer's memory was hidden by writing it into the rules file by hand. No model got such a text.
+
 ## December 29, 2026
 
 - **The coding agent now hears how the program ended that matters, not the last one of the line.** After `pytest | tail -5` KVDeck showed `exit=0` even if tests had failed, because that was the code of `tail`. Now it shows `exit=1 (pytest)`, to the agent, in the terminal panel and in the list of what was tested. The command itself runs as before. In 3,432 commands of recorded runs, played again, all 935 test runs whose output shows a failure are now shown as failed, and of 308 that passed, 302 show no failure. In the other 6 another part of the line had failed, and that part is named.

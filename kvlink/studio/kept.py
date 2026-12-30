@@ -45,9 +45,10 @@ _HEAD = re.compile(r"^### (?:FILE|BRICK): .*$", re.M)  # written by KVDeck befor
 class Made:
     """What a brick on the server was made of."""
 
-    __slots__ = ("brick", "front", "body", "pieces", "seen", "good", "same")
+    __slots__ = ("brick", "front", "body", "opening", "pieces", "seen", "good", "same")
 
-    def __init__(self, brick: Mapping[str, Any], rec: Mapping[str, Any]) -> None:
+    def __init__(self, brick: Mapping[str, Any], rec: Mapping[str, Any], opening: str = "") -> None:
+        self.opening = opening  # hash of the message in front of all files: the chat's or the coding agent's. "": another one, which nobody asks for again
         self.brick, self.front, self.body, self.pieces = dict(brick), str(rec["front"]), str(rec["body"]), [*bf.all_read(rec)]
         self.seen: Any = None  # the rules and files at the last look, and what was found
         self.good, self.same = True, None
@@ -100,7 +101,7 @@ class Kept:
             for h, good in self.may_stay(used).items():
                 m = self.made[h]
                 rec = k._fronts.recs.get(str(m.brick["id"])) if good else None
-                if rec is not None and (rec["front"], rec["body"]) == (m.front, m.body):
+                if rec is not None and (rec["front"], rec["body"]) == (m.front, m.body) or good and m.brick["id"] == bf.MAP_ID and m.body == k._map_body:
                     stay.add(h)
         except Exception:  # the rules cannot be read just now
             return set()
@@ -116,13 +117,15 @@ class Kept:
         return self._k.config_store.get("keep_taken_out") == "few"
 
     def handles(self) -> list[str]:
-        """The one unused for longest first. The list of names in slot 0 goes last: all others stand behind it."""
+        """The one unused for longest first, before all others the copies for the chat or the agent, whichever has not asked last. The list of names in
+        slot 0 goes last: all others stand behind it."""
         k = self._k
         with k._lock:
-            top, joined = k._parked.get(bf.MAP_ID), set(k._active_helios_ids.values())
+            leaving, now = self.leaving(), k.front_hash()
+            top, joined = k._parked.get(bf.MAP_ID), set(k._active_helios_ids.values()) - leaving.keys()
             coming = {str(b["id"]) for b in k.active_bricks}  # on its way back into the deck
-            of = {**{h: i for i, h in k._parked.items()}, **{h: v[0] for h, v in k._spares.items()}}
-            return sorted((h for h in of if h not in joined), key=lambda h: (h == top, of[h] in coming, self._since.get(h, 0.0)))
+            of = {**{h: i for i, h in k._parked.items()}, **{h: v[0] for h, v in k._spares.items()}, **leaving}
+            return sorted((h for h in of if h not in joined), key=lambda h: (h == top, self.opening(h) in ("", now), of[h] == bf.MAP_ID, of[h] in coming, self._since.get(h, 0.0)))
 
     def follow(self, joined: Iterable[Mapping[str, Any]], resident: Optional[Collection[str]]) -> None:
         """The deck is joined. What was joined before and is not now stays on the server, however it left the deck."""
@@ -138,23 +141,34 @@ class Kept:
                 if k._parked.get(i) == h or resident is not None and h not in resident or h in away:
                     continue
                 if other := here.get(i) or k._parked.get(i):
-                    if self.second(other, m.front):
+                    if self.second(other, m.front, m.opening):
                         k._spares[h] = (i, m.front, m.body)
-                else:
+                elif i != bf.MAP_ID:  # `kernel._park_map` does that
                     k._parked[i] = h
             self._deck = here
 
-    def second(self, handle: Optional[str], front: str) -> bool:
-        """Whether a version with this front is another one than that brick, which is loaded or kept."""
-        return handle is None or (m := self.made.get(handle)) is None or m.front != front
+    def second(self, handle: Optional[str], front: str, opening: str = "") -> bool:
+        """Whether a version with this front is another one than that brick, which is loaded or kept. One for the chat and one for the agent are two."""
+        return handle is None or (m := self.made.get(handle)) is None or m.front != front or bool(opening) and m.opening != opening
 
-    def note(self, handle: str, brick: Mapping[str, Any], rec: Mapping[str, Any]) -> None:
+    def opening(self, handle: str) -> str:
+        return m.opening if (m := self.made.get(handle)) else ""
+
+    def leaving(self) -> dict[str, str]:
+        """Loaded copies of the chat while the files are stored for the agent, or the other way round. Where both do not fit they make room, one after the other."""
+        k = self._k
+        now = getattr(k._doing, "storing_for", "")
+        return {h: i for i, h in k._active_helios_ids.items() if now and self.opening(h) not in ("", now)}
+
+    def note(self, handle: str, brick: Mapping[str, Any], rec: Mapping[str, Any], opening: str = "") -> None:
         if handle not in self.made:
-            self.made[handle] = Made(brick, rec)
+            self.made[handle] = Made(brick, rec, opening)
 
     def tidy(self) -> None:
         k = self._k
         with k._lock:
+            if k._closed:  # the last look at what others need asks what each was made of
+                return
             alive = {*k._active_helios_ids.values(), *k._parked.values(), *k._spares, *getattr(k.adapter, "_left_there", ())}
             self.made = {h: m for h, m in self.made.items() if h in alive}
             self._since = {h: t for h, t in self._since.items() if h in alive}
@@ -202,7 +216,8 @@ class Kept:
                 found = fits[id(p)] = was[1]
             return found
 
-        with k.guardrails.one_look():
+        # Not with what the question that joins just now has found at its beginning (`kernel._looking`): that would be kept here under the rules of this moment
+        with k._looking(None), k.guardrails.one_look():
             for h in handles:
                 m = self.made.get(h)
                 if m is None:
@@ -283,6 +298,8 @@ class Kept:
     def before_compile(self, brick_id: str) -> None:
         """A file is about to be read by the server. To be refused costs eight seconds, so room is made first."""
         k = self._k
+        if k._closed:  # a join that still ran when KVDeck ended: nobody would take it off the server any more
+            raise RuntimeError("KVDeck has ended")
         if not self.handles():
             return
         room = k.card(k.adapter.metrics())
@@ -310,6 +327,12 @@ class Kept:
         with k._lock:
             for i in [i for i, h in k._parked.items() if h in gone]:
                 del k._parked[i]
+            for i in [i for i, h in k._active_helios_ids.items() if h in gone]:  # `leaving`
+                del k._active_helios_ids[i]
+                k._active_brick_keys.pop(i, None)
+                for b in k.active_bricks:
+                    if b["id"] == i and b.pop("helios_brick_id", None):
+                        b["residency"] = "TEXT_ONLY"  # until it is stored again, in a moment
             for h in gone:
                 k._spares.pop(h, None)
                 if h not in used:
@@ -426,7 +449,7 @@ class Neighbours:
     def __init__(self, folder: Optional[Path], kind: str = "", project: Optional[Path] = None) -> None:
         self._who = [kind, project.name, cuts.project_name(project, folder.parent if folder else None)] if project is not None else ["", "", ""]
         self._folder, self._name, self._lock, self._said = folder, f"{os.getpid()}_{secrets.token_hex(4)}", None, ""
-        self._mutex = threading.Lock()
+        self._mutex, self._ended = threading.Lock(), False
 
     def _claim(self, path: Path) -> Optional[int]:
         fd = None
@@ -443,7 +466,7 @@ class Neighbours:
         here = {text_part(h) for h in (*loaded, *(h for h, _ in kept))}
         said = json.dumps({"server": server, "who": self._who, "lets_go": True, "kept": kept, "loaded": loaded, "behind": sorted(set(behind) - here)})
         with self._mutex:
-            if self._folder is None or bf.fcntl is None or said == self._said or not (self._lock or kept or loaded):
+            if self._ended or self._folder is None or bf.fcntl is None or said == self._said or not (self._lock or kept or loaded):
                 return
             with contextlib.suppress(OSError):  # a full disk is no reason to refuse a question
                 if self._lock is None:
@@ -588,7 +611,8 @@ class Neighbours:
         self.write(server, [[h, 0] for h in sorted(handles)], [])
 
     def close(self, clean: bool) -> None:
-        """`clean`: nothing of ours is on the server any more. Else our note stays, and the next KVDeck clears up."""
+        """`clean`: nothing of ours is on the server any more. Else our note stays, and the next KVDeck clears up. The notes of the others can still be
+        read: a join that ran at that moment lets go of what it had a little later, and not of what they have loaded."""
         with self._mutex:
             if self._lock is not None:
                 if clean:
@@ -597,4 +621,4 @@ class Neighbours:
                         (self._folder / f"{self._name}.lock").unlink(missing_ok=True)
                 os.close(self._lock)
                 self._lock = None
-            self._folder = None
+            self._ended = True

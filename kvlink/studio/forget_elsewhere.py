@@ -123,10 +123,10 @@ class Elsewhere:
             notices.close()
             os.close(hear)
 
-    def mine(self, names: Collection[str], at: float, title: str) -> None:
-        """A Forget that this kernel has just carried out."""
+    def mine(self, names: Collection[str], at: float, title: str, parts: Collection[tuple[str, str]] = ()) -> None:
+        """A Forget that this kernel carries out. `parts`: as `Since.known` names them."""
         self._done.update(dict.fromkeys(names, at))
-        self._fronts.update(dict.fromkeys(names, at))
+        self._fronts.update(dict.fromkeys((*names, *parts), at))
         self._said -= {*names, title}
         self._note()
 

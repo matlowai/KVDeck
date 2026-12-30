@@ -382,6 +382,7 @@ def test_the_coding_agent_takes_it_too_before_a_loaded_file(k: StudioKernel, by:
         leave_free(k, room.for_bricks(k._files_on_card()) + room.for_answer(262_144) - 4 * 2 * FILE)
         assert not [p for e, p in k.run_coding_agent_turn("again", auto_approve_writes=True) if e in ("error", "context_relief")]
     else:
+        k._metrics_cache_ts, room = 0.0, full_card.Room(k.server.metrics())  # with what the turn has stored
         tokens, over, _, page = policy._too_much()
         leave_free(k, room.free + over - 4 * 2 * FILE)
         k._metrics_cache_ts = 0.0

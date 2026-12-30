@@ -153,7 +153,8 @@ class TestWhoGetsNativeTools(AgentCase):
         k = self.kernel(HeliosAdapter(base_url="http://unused.invalid"))
         p = CodingAgentRunner(k, mode="kv_os").policy
         self.assertTrue(p._tools_in_bricks)
-        self.assertIn("<tools>", p._orders)
+        self.assertNotIn("<tools>", p._orders)  # they stand in front of the files
+        self.assertIn("<tools>", p._own_front)
 
 
 class TestRuns(AgentCase):
