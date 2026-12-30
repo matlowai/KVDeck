@@ -38,7 +38,6 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable, Generator, Iterable, Iterator, Mapping, Optional, Sequence, TextIO
 
-from kvlink import whose_code
 from kvlink.shown_name import plain_text, shown_name
 from kvlink.typed_text import as_typed
 
@@ -325,6 +324,8 @@ def format_ansi_diff_preview(
     if result.get("aborted"):
         return _style(f"[aborted] {tname}", ANSI_YELLOW, enabled=color)
     if not ok:
+        from kvlink import whose_code  # here and not above: its patterns cost the start of the chat 6 ms
+
         err_detail = result.get("error") or whose_code.shown(result)
         return _style(f"[error] {tname}: {err_detail}", ANSI_RED, enabled=color)
 
@@ -401,6 +402,8 @@ def format_ansi_diff_preview(
         return _style(f"[done] read {path} ({part}{total} lines)", ANSI_CYAN, enabled=color)
 
     if tname == "bash":
+        from kvlink import whose_code  # here and not above: its patterns cost the start of the chat 6 ms
+
         return _style(f"[done] bash {whose_code.shown(result)}", ANSI_CYAN, enabled=color)
 
     if tname == "mcp_discover":

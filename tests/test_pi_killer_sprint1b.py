@@ -536,6 +536,12 @@ class TestSprint1BToolEnhancements(unittest.TestCase):
 class TestSprint1BLightweightTUI(unittest.TestCase):
     """Deliverable 2 + Tweak 3: Fast Lightweight Interactive TUI & Pure Non-ANSI Fast Paths."""
 
+    def test_the_chat_starts_without_what_only_a_finished_command_needs(self) -> None:
+        code = "import sys, kvlink.os_core.tui; print('kvlink.whose_code' in sys.modules)"
+        root = Path(__file__).resolve().parents[1]
+        done = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, check=True)
+        self.assertEqual(done.stdout.strip(), "False")
+
     def test_tui_subprocess_import_fast_and_zero_torch(self) -> None:
         ratio = import_ratio("kvlink.os_core.tui")
         self.assertLessEqual(ratio, 3.0, f"TUI import costs {ratio:.2f} times a few standard modules (at most 3)")
