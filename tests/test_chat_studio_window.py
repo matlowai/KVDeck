@@ -195,6 +195,15 @@ class Terminal:
         os.write(self.fd, f"{line}\n".encode())
 
 
+@pytest.mark.parametrize("word", ["/quit", " /EXIT "])
+def test_quit_at_a_question_is_a_no_and_the_end(ws: Path, texts: Texts, word: str) -> None:  # noqa: F811
+    commands_ask(ws)
+    texts.says = [call("run_command", command="touch one.txt"), "NOT-ASKED-FOR"]
+    said = window(ws, texts, "Go", word, "One more question")
+    assert not (ws / "one.txt").exists() and len(texts.asked) == 1 and said.count("y (yes)") == 1
+    assert "How should it go on?" not in said and "kept for your next question" not in said and "Traceback" not in said
+
+
 @pytest.mark.parametrize("at", ["a question", "a command"])
 def test_ctrl_c_ends_the_answer_and_not_the_window(ws: Path, texts: Texts, at: str) -> None:  # noqa: F811
     if at == "a question":

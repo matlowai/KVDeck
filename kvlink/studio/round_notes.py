@@ -5,6 +5,10 @@ answer". In 195 runs on real commits it came 205 times and 56 runs ended right b
 and one said why it stopped: "Given the checkpoint pressure, I should answer now ... But the task isn't complete". 30 others ended well although
 the last output had failures in it, because those tests failed without the change too. So the note names what was seen, and what each of the two
 cases means.
+
+One run took all its work back because of "tests that failed before your change too": the tests that a person wants to pass always did.
+And runs spoke of a "limited budget" that nobody had set. In 13 recorded situations with failing tests, three to five replies each (December 29), the words of now led to
+a limit in 1 of 13 and the ones before in 3 of 13; all went on with both, and in 14 with passing tests 43 and 48 of 100 replies were the answer.
 """
 from __future__ import annotations
 
@@ -37,12 +41,19 @@ GOES_ON_S = 3 * 86_400.0  # from Friday evening to Monday evening: whoever left 
 _EDITS = re.compile(r"\b(?:sed|perl|ruby)\s+(?:-\S+\s+)*-\w*i|\bpatch\b|\bgit\s+apply\b|\btee\b|(?<![0-9&])>>?(?!&)\s*(?!/dev/)|\bwrite_text\b|\bopen\([^)]*['\"][wa]")  # and a file was changed: a build writes files too
 
 _HEAD = "[HARNESS CHECKPOINT] {} rounds in a row only ran commands. "
+_NO_LIMIT = "That is only a note: there is no limit on rounds or time. "
 _CHANGES = "If the request asks for changes and you know the fix, make it now. "
 
 
-def tests_passed(command: str, output: str, exit_code: Optional[int]) -> Optional[bool]:
-    """What an output says of the tests in it. None: it was no test, it ran on other code, or nobody can tell."""
-    if not is_test(command) or _OTHER_CODE.search(command):
+def tests_passed(command: str, output: str, exit_code: Optional[int], ended_well: Optional[bool] = None) -> Optional[bool]:
+    """What an output says of the tests in it. None: it was no test, it ran on other code, or nobody can tell.
+
+    `ended_well`: what their own exit codes say (`whose_code`). That counts more than the output, of which `tail` may have left the end of one run."""
+    if _OTHER_CODE.search(command):
+        return None
+    if ended_well is not None:
+        return ended_well
+    if not is_test(command):
         return None
     if (found := read_result(output)) is not None:
         return not found.failed
@@ -95,19 +106,21 @@ def in_circles(calls: Sequence[Mapping[str, Any]], since: float, pause_s: float)
 
 
 class OnlyCommands:
-    """Counts the rounds of one run, and keeps how the last tests went."""
+    """Counts the rounds of one run, and keeps how the last tests went. `limited`: somebody has set a limit of rounds or time for it."""
 
-    def __init__(self) -> None:
+    def __init__(self, limited: bool = False) -> None:
+        self._limited = limited
         self._rounds = 0
         self._edited = False
         self._passed: Optional[bool] = None
+        self._told: tuple[Any, int] = None, 0  # what the last note said of the tests, and how often in a row
 
     def ran(self, command: str, out: Mapping[str, Any], in_stash: bool = False) -> bool:
         """After each command, whether it was an edit. `in_stash`: the agent's changes lie in the stash, so tests say nothing of them."""
         edits = bool(out.get("mutated_paths")) and _EDITS.search(command) is not None
         if edits:  # before what it may say of tests: `sed -i ... && pytest` tests the new code
             self.edited()
-        said = None if in_stash else tests_passed(command, f"{out.get('stdout') or ''}\n{out.get('stderr') or ''}", out.get("exit_code"))
+        said = None if in_stash else tests_passed(command, f"{out.get('stdout') or ''}\n{out.get('stderr') or ''}", out.get("exit_code"), out.get("tests_passed"))
         self._passed = self._passed if said is None else said
         return edits
 
@@ -117,18 +130,20 @@ class OnlyCommands:
             self._passed = None
 
     def after_round(self, commands: bool, edits: bool) -> Optional[str]:
-        """The note, when it is due."""
+        """The note, when it is due. As long as it would say the same again it comes after twice as many rounds each time: one run got it 23 times,
+        word for word, and began to speak of a limit that does not exist."""
         self._rounds = self._rounds + 1 if commands and not edits else 0
-        if self._rounds < (most := ROUNDS if self._edited else ROUNDS_BEFORE_AN_EDIT):
+        times = self._told[1] if self._told[0] == str(self._passed) else 0
+        if self._rounds < (most := (ROUNDS if self._edited else ROUNDS_BEFORE_AN_EDIT) * 2**times):
             return None
-        self._rounds = 0
+        self._rounds, self._told = 0, (str(self._passed), times + 1)
         head = _HEAD.format(most)
         if self._passed:
             return f"{head}{_CHANGES}If it asks a question, or everything passes, change nothing more and give your answer."
         if self._passed is None:
             return f"{head}{_CHANGES}If it asks a question, change nothing: answer it, or look on if something is still missing."
         return (
-            f"{head}The last tests that ran did not all pass. If one that the request is about still fails, the work is not finished: go on, "
-            "find the cause and change the code. You can run more commands for that. If only tests fail that failed before your change too, "
+            f"{head}{'' if self._limited else _NO_LIMIT}The last tests that ran did not all pass. A test that the request asks for has to pass, also if it "
+            "failed before: while one fails, go on, find the cause and change the code. If only other tests fail, and they fail without your change too, "
             "change nothing more and give your answer, and name them there. If the request asks a question, change nothing: answer it."
         )

@@ -30,7 +30,7 @@ import itertools
 import json
 import os
 import re
-from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
 from kvlink.untagged_calls import LOOKS, InCode, Untagged, does_it_now, only_begins, without_code
 
@@ -43,6 +43,7 @@ MADE_UP = "it is in a form that is not known here, and what stood behind it as a
 NOT_DONE = "it says that you will do something now, or holds a command as text, and has no tool call"
 NOT_TAKEN_BACK = "it says that you take a change back, and no tool was called, so every file is as it was"
 ONLY_SAID = "you wrote that you will look something up, and then ended without a tool call"
+ANEW = "it wrote its tool call as text, so nothing ran, and KVDeck asked the same thing anew"
 EMPTY = "your last reply held nothing but thoughts"
 IN_THINKING = "it stands in your thinking, and the answer behind it is empty"
 TOOLS_OFF = "(The model asked for a tool. Tools are off for this question, so nothing was run.)"
@@ -925,6 +926,92 @@ def _made_as_text(text: str, known: Callable[[str], bool]) -> bool:
     return ends and does_it_now(front, True, True)
 
 
+def only_calls(text: str, known: Callable[[str], bool]) -> bool:
+    """A reply that begins with a call as text and is nothing else. Seen on December 29, 2026: `<invoke name="edit_file">...`, the word "Magnetic",
+    `<invoke name="read_file">...`. "It says: " and a call is a quotation."""
+    calls, errors, shown = read_reply(text, known)
+    return bool(calls or errors) and not os.path.commonprefix((text.strip(), shown.strip())).rstrip("<") and len(re.findall(r"\w+", re.sub(r"</?[^<>]*>?", "", shown))) <= _WORDS_BETWEEN
+
+
+_A_TAG = re.compile(rf"</?{_NS}(?:tool_(?:calls?|results?|response)|function_(?:calls|results)|invoke)\b|<{_NS}(?:function|parameter)\s*(?:=|\s*name\b)|</{_NS}(?:function|parameter)>")
+_ABOUT_CALLS = re.compile(r"\b(?:tool|function)[ -]?(?:calls?|use)\b|\bcall\w*\s+(?:\w+\s+){0,2}tools?\b|<(?:tool_call|function|invoke)\b", re.I)  # in the question of the person
+
+
+_TOOL_CALL = r"tool[ _]?(?:call|use|result)[\W_]*"  # how a line with a name can begin: `**Tool Call: run_command**`
+_SAYS_CALL = re.compile(r"^[\W_]*tool[ _]?call[\W_]*$", re.M | re.I)
+_AN_OBJECT = re.compile(r"^[^\w\n]*\{\s*\"(?:name|tool|function|command)\"", re.M)  # `${"name": "run_command", ...}`
+_A_COMMAND = re.compile(r"^[^\w\n]*\{\s*\"command\"", re.M)  # `{"name": "demo"}` is somebody's package.json; with the name of a tool behind it `_name_marks` finds it
+
+
+_DOES_IT = re.compile(r"\W*(?:(?:ok|okay|sure|now|first|right|alright|good|great)\b\W*){0,2}(?:I'll|I will|I am going to|I'm going to|let me)\s+(?!(?:show|explain|describe|answer|tell|quote|give|write|need|not?|only)\b)", re.I)
+
+
+def _name_marks(tools: Collection[str]) -> tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
+    """The name of a tool where only a call has it: behind `"name":` or in front of `{`, behind `Tool call:`, or alone on a line. There not as a point
+    of a list, and not a plain word: `## Terminal` is a heading."""
+    one = "|".join(map(re.escape, sorted(tools, key=len, reverse=True)))
+    names = "|".join(re.escape(t) for t in sorted(tools, key=len, reverse=True) if "_" in t) or r"(?!)"
+    return re.compile(rf"\"(?:name|tool|function)\"\s*:\s*\"(?:{one})\"|\b(?:{one})\s*\{{"), re.compile(rf"^[\W_]*{_TOOL_CALL}(?:{one})\b", re.M | re.I), re.compile(rf"^(?![ \t]*[-*+][ \t])(?:(?!\n)[\W_])*(?:{names})[\W_]*$", re.M | re.I)
+
+
+def _acts(text: str) -> bool:
+    return bool(_DOES_IT.match(text.replace("\u2019", "'")) or _A_TAG.match(text.strip()))
+
+
+def wrote_a_call(text: str, tools: Collection[str], asked: str = "") -> bool:
+    """Whether a reply without a real call holds one as text, in any form: for a run that has done nothing yet. It never runs, since it may be a
+    quotation. The same request is sent once more: the model then mostly calls properly, and when it was told of its mistake it wrote text again.
+
+    It has to begin with the call, or with "I'll", "Let me": "NOTES.md says this:" and a call is a quotation. If the person asks about the tools
+    themselves, an answer can show one, and it is none either."""
+    if not tools or _ONLY_TELL.search(asked) or _ABOUT_CALLS.search(asked) or any(re.search(rf"\b{re.escape(t)}\b", asked) for t in tools if "_" in t):
+        return False
+    if not _acts(text):
+        return False
+    known, (marks, behind, alone), plain = set(tools).__contains__, _name_marks(tools), without_code(text)
+    calls, errors, _ = read_reply(text, known)
+    return bool(calls or errors or any(mark.search(plain) for mark in (_A_TAG, _A_COMMAND, _SAYS_CALL, marks)) or behind.search(text) or alone.search(text))
+
+
+class HeldBack:
+    """Shows a reply while it comes, but nothing from where a written call begins, until it is known what becomes of the reply (`wrote_a_call`).
+    What stands in a code block or behind a backtick is shown at once: that is a quotation."""
+
+    def __init__(self, tools: Collection[str]) -> None:
+        self._tools, (_, self._behind, self._alone) = tuple(tools), _name_marks(tools)
+        self._text, self._shown, self._begun = "", 0, False
+
+    def feed(self, delta: str) -> str:
+        self._text += delta
+        if self._begun:
+            return ""
+        if self._text.count("```") % 2 or self._shown and not _acts(self._text):  # it explains something: what comes in it is a quotation
+            return self.rest()
+        line = self._text.rfind("\n") + 1
+        since = self._text.rfind("\n", 0, self._shown) + 1  # a sign in front of the name can have been shown already
+        found = _A_TAG.search(self._text, self._shown), _AN_OBJECT.search(self._text, since), self._behind.search(self._text, since), self._alone.search(self._text, since, line)
+        begins = [m.start() for m in found if m and self._text[m.start() - 1 : m.start()] != "`"]
+        self._begun = bool(begins)
+        if not begins:  # it may be just beginning
+            last = re.sub(r"^[\W_]+", "", self._text[line:]).lower()
+            name = re.sub(f"^{_TOOL_CALL}", "", last).rstrip("`*_: ")  # empty: only signs so far, like `$`, or `Tool call:`
+            could_be = any(t.startswith(name) for t in self._tools) or any(w.startswith(last.replace("_", " ")) for w in ("tool call", "tool use", "tool result"))
+            if self._text[line:].strip() and could_be or re.search(r"\{\s*\"?\w{0,8}\Z", self._text[line:]):
+                begins.append(line)
+            if m := re.search(r"(?<!`)<[/\w:]*\Z", self._text[self._shown :]):
+                begins.append(self._shown + m.start())
+        return self._up_to(min(begins, default=len(self._text)))
+
+    def rest(self) -> str:
+        """It is an answer after all."""
+        return self._up_to(len(self._text))
+
+    def _up_to(self, at: int) -> str:
+        out = self._text[self._shown : at]
+        self._shown = max(self._shown, at)
+        return out
+
+
 def no_answer_yet(text: str, known: Callable[[str], bool], asked: str = "") -> bool:
     """The same for a coding agent. It can also hold the command as text under the name of the tool. Seen on December 28, 2026: a run ended so
     after nine seconds, with nothing done. It is asked once whether it meant a call.
@@ -932,7 +1019,7 @@ def no_answer_yet(text: str, known: Callable[[str], bool], asked: str = "") -> b
     A call can stand at its end too: if the server says which calls are real, nobody reads one out of the text (`WrittenCalls.only_shown`), and with
     any server it can have a form that nobody can read. Seen in 3 of 13,167 replies of Qwen4, each the first of its run: `<invoke name=...>` behind
     "I'll start by ...". It does not run, but the model is asked."""
-    if _made_as_text(text, known):
+    if _made_as_text(text, known) or only_calls(text, known):
         return not _ONLY_TELL.search(asked)
     block = _A_SHELL_BLOCK.search(text) if known("run_command") else None
     if block and does_it_now(text[: block.start()].rstrip().rpartition("\n")[2], True, True):

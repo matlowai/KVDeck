@@ -33,7 +33,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
-from kvlink import project_python
+from kvlink import project_python, whose_code
 from kvlink.paths import without_dot_slash
 from kvlink.shown_name import name_meant, names_meant, shown_name
 from kvlink.studio import agent_shell, kept_texts, take_back
@@ -49,7 +49,7 @@ from kvlink.studio.hidden_output import LEFT_OUT, ends, ends_without
 from kvlink.studio.key_texts import KeyTexts, not_keys
 from kvlink.studio.line_ends import plain
 from kvlink.studio.mcp_connector import stored_keys, without_keys
-from kvlink.studio import found_lines, git_source, last_step, ordinary_harm, stopping, undo_marks
+from kvlink.studio import found_lines, git_source, last_step, ordinary_harm, round_notes, stopping, undo_marks
 from kvlink.studio.runs_later import WHY
 from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog, _mark
 from kvlink.studio.stashes import Stashes
@@ -95,8 +95,14 @@ def _sha256_text(text: str) -> str:
 FOR_THE_ANSWER = 0.1  # of the time of a run. Measured: 48 closing answers took 3 s in the middle and 9 s at most on a fast server; 90 s of 15 minutes leave room for one ten times slower
 NO_TIME = "It was not run: the time for this request is nearly over. Give your answer now: what is done, what is not tested, what is still open."
 ENDED_FOR_THE_ANSWER = "Ended by KVDeck: the rest of the time is for your answer. Say what is done, what is not tested, what is still open"
-LONGEST_WAIT_S = 1_000_000  # the system takes no longer wait than 24 days. The time of a command is what the agent names, 60 seconds without
+LONGEST_WAIT_S = 1_000_000  # the system takes no longer wait than 24 days
+WAIT_S = 60  # for a command without `timeout`; what an agent names holds whatever it is
 COMMAND_MAX_CHARS = 4500  # of a command and its output, for the coding agent
+
+
+def ended_after(seconds: float, named: bool) -> str:
+    return f"Ended by KVDeck after {seconds:.0f} s, " + (
+        "the time that you gave. If it needs longer, give a larger timeout, in seconds" if named else "because no timeout was given. If it needs longer, give one, in seconds")
 
 
 def format_head_tail(text: str, *, max_chars: int = 4000, head_ratio: float = 0.35) -> str:
@@ -437,7 +443,7 @@ class CodingToolbox:
                     "type": "object",
                     "properties": {
                         "command": {"type": "string"},
-                        "timeout": {"type": "integer"},
+                        "timeout": {"type": "integer", "description": f"Seconds until it is ended. {WAIT_S} if left out."},
                     },
                     "required": ["command"],
                 },
@@ -865,7 +871,7 @@ class CodingToolbox:
             if tname == "run_command":
                 return self.run_command(
                     command=str(a.get("command") or ""),
-                    timeout=int(a.get("timeout") or 60),
+                    timeout=int(a.get("timeout") or 0),
                 )
             if tname == "kv_w0_pin":
                 if self.mode != "kv_os":
@@ -1407,8 +1413,12 @@ class CodingToolbox:
         rescan["in_stash"] = "\n".join(filter(None, told))
         return after, rescan
 
-    def run_command(self, *, command: str, timeout: int = 60) -> dict[str, Any]:
+    def run_command(self, *, command: str, timeout: int = 0) -> dict[str, Any]:
+        """`timeout` 0: none was named."""
         cmd_str = str(command or "").strip()
+        named = bool(timeout)
+        inner = whose_code.longest_limit(cmd_str)  # `timeout 580 pytest` says too how long it may take
+        timeout = timeout or max(WAIT_S, inner + whose_code.OWN_END_S if inner else 0)
         if not cmd_str:
             return {"ok": False, "tool": "run_command", "error": "command is required", "mutated_paths": []}
         again = self.log is not None and self.log.second
@@ -1417,7 +1427,7 @@ class CodingToolbox:
             if cmd_str not in self.log.allowed:
                 no = self.log.only_these()
                 return {"ok": False, "tool": "run_command", "denied": True, "error": no, "raw_text": no, "mutated_paths": []}
-            timeout = self.log.allowed[cmd_str]
+            timeout, named = self.log.allowed[cmd_str], True
 
         self._end_now = False
         covered = False  # by a yes for the whole run
@@ -1474,9 +1484,10 @@ class CodingToolbox:
         guard: Optional[subprocess.Popen[bytes]] = None
         shell: Optional[CommandOver] = None
         keys = stored_keys()
+        watch = whose_code.Watch(cmd_str)
         try:
             proc = subprocess.Popen(
-                ["bash", "-lc", cmd_str],
+                ["bash", "-lc", watch.line],
                 cwd=str(self.workspace_root),
                 env=env,
                 stdout=subprocess.PIPE,
@@ -1507,7 +1518,7 @@ class CodingToolbox:
                             for ln in pipe:
                                 acc.append(ln)
                                 if live is not None:
-                                    live(ln)
+                                    live(watch.clean(ln))
                         except Exception:
                             pass
 
@@ -1558,6 +1569,9 @@ class CodingToolbox:
                             pipe.close()
                     except Exception:
                         pass
+            stdout_txt, stderr_txt = watch.clean(stdout_txt), watch.clean(stderr_txt)
+            codes = watch.over(exit_code, stdout_txt, cut_off=timed_out or self._stopped or self._end_now)
+            exit_code = codes.code
             after_snap, rescan = self.look_after(cmd_str, before)
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -1605,14 +1619,13 @@ class CodingToolbox:
                         self.on_command_chunk(stream_name, ln)
         if self._end_now:
             stderr_txt = f"{stderr_txt}\n[{TAKEN_BACK} So the command was ended. What it had changed until then stays.]".lstrip()
-        self.kernel.terminals.note(cmd_str, getattr(self.kernel._doing, "by", ""), exit_code, "\n".join(filter(None, (stdout_txt.rstrip("\n"), stderr_txt.rstrip("\n")))))
+        self.kernel.terminals.note(cmd_str, getattr(self.kernel._doing, "by", ""), exit_code, "\n".join(filter(None, (stdout_txt.rstrip("\n"), stderr_txt.rstrip("\n")))), codes.whose, codes.failed)
         self.command_run_count += 1
-        is_test_cmd = bool(re.search(r"\b(pytest|unittest|cargo\s+test|npm\s+test|vitest)\b", cmd_str))
-        if is_test_cmd and exit_code == 0 and not timed_out:
+        if not timed_out and not self.stashes.left() and round_notes.tests_passed(cmd_str, f"{stdout_txt}\n{stderr_txt}", exit_code, codes.tests):
             self.mutated_paths_since_last_test.clear()
         if self.log is not None:
             self.log.ran(
-                cmd_str, int(timeout), f"{stdout_txt}\n{stderr_txt}", exit_code=exit_code, cut_off=timed_out,
+                cmd_str, int(timeout), f"{stdout_txt}\n{stderr_txt}", exit_code=exit_code if codes.failed else 0, cut_off=timed_out,
                 created=rescan["created"], changed=[c["path"] for c in rescan["changed"] if c["path"] not in rescan["created"]] + rescan["deleted"],
                 hidden_changed=any(f in before_snap.hidden for f in after_snap.hidden) or any(self._state_of(f) is None for f in before_snap.hidden),
                 all_seen=before_snap.end is None and after_snap.end is None, seen=after_snap,
@@ -1625,7 +1638,7 @@ class CodingToolbox:
             combined_out.append("STDERR:\n" + format_head_tail(stderr_txt, max_chars=1600))
         if rescan["notices"]:
             combined_out.append("WORKSPACE MUTATION NOTICES:\n" + "\n".join(rescan["notices"]))
-        status = f"exit={exit_code} elapsed={elapsed_ms:.1f}ms" + (" [TIMEOUT KILLED PROCESS GROUP]" if timed_out else "") + (f" [{ENDED_FOR_THE_ANSWER}]" if timed_out and cut_short else "")
+        status = f"{codes.shown} elapsed={elapsed_ms:.1f}ms" + ("" if not timed_out else f" [{ENDED_FOR_THE_ANSWER}]" if cut_short else f" [{ended_after(wait_s, named)}]")
         status += f"\n[{rescan['in_stash']}]" if rescan["in_stash"] else ""  # beside the exit line, which stays when a long output is cut
         raw_out = (
             f"$ {cmd_str}\n{status}"
@@ -1633,14 +1646,14 @@ class CodingToolbox:
         )
         mutated_paths = [c["path"] for c in rescan["changed"]] + list(rescan["deleted"])
         summary = (
-            f"cmd exit={exit_code} ({elapsed_ms:.0f}ms)"
+            f"cmd {codes.shown} ({elapsed_ms:.0f}ms)"
             + (f" · {len(mutated_paths)} file(s) mutated" if mutated_paths else "")
         )
         return {
-            "ok": exit_code == 0 and not timed_out,
+            "ok": not codes.failed and not timed_out,
             "tool": "run_command",
             "command": cmd_str,
-            "exit_code": exit_code,
+            **codes.as_result(),
             "timed_out": timed_out,
             "run_was_over": timed_out and cut_short,  # not the command's own time: that for the whole request
             "elapsed_ms": elapsed_ms,

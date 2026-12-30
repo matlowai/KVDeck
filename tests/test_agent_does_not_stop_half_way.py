@@ -59,8 +59,16 @@ def test_the_note_does_not_speak_of_ending_while_tests_of_the_task_fail(k) -> No
     sent = model(k, edit(MINUS, WRONG), run(), *[run(f"echo {i}") for i in range(3)], "I stop here.")
     turn(k)
     (note,) = notes(sent)
-    assert "did not all pass" in note and "the work is not finished: go on" in note and "everything passes" not in note
-    assert "failed before your change too" in note and "give your answer" in note, "30 of 34 runs ended rightly at a red output"
+    assert "did not all pass" in note and "has to pass, also if it failed before: while one fails, go on" in note and "everything passes" not in note
+    assert "failed before your change too" not in note, "the tests that the person wants to pass always did: a run took its work back at that"
+    assert "there is no limit on rounds or time" in note and "they fail without your change too" in note and "give your answer" in note, "30 of 34 runs ended rightly at a red output"
+
+
+def test_the_note_denies_no_limit_that_somebody_has_set(k) -> None:
+    sent = model(k, edit(MINUS, WRONG), run(), *[run(f"echo {i}") for i in range(3)], "I stop here.")
+    turn(k, max_rounds=30)
+    (note,) = notes(sent)
+    assert "did not all pass" in note and "no limit" not in note
 
 
 def test_the_note_ends_a_run_whose_tests_pass(k) -> None:
@@ -98,10 +106,20 @@ def test_nor_when_the_stash_was_made_one_step_before(k) -> None:
 
 
 def test_before_the_first_edit_the_note_comes_later_and_then_it_comes(k) -> None:
-    sent = model(k, *[run(f"echo {i}") for i in range(17)], "I found nothing.")
+    sent = model(k, *[run(f"echo {i}") for i in range(25)], "I found nothing.")
     turn(k)
     at = [i for i, messages in enumerate(sent) if len([m for m in messages if "only ran commands" in str(m["content"])]) > (len([m for m in sent[i - 1] if "only ran commands" in str(m["content"])]) if i else 0)]
-    assert at == [8, 16] and "8 rounds" in notes(sent)[0]
+    assert at == [8, 24] and "8 rounds" in notes(sent)[0] and "16 rounds" in notes(sent)[1], "the second time after twice as many"
+
+
+def test_the_same_note_does_not_come_again_and_again(k) -> None:
+    steps = []
+    for i in range(6):  # each time an edit and four rounds of commands behind it: on December 29, 2026, a run got the same words 23 times so
+        steps += [edit(MINUS if not i else f"{WRONG}  # {i - 1}", f"{WRONG}  # {i}"), run(), *[run(f"echo {i} {n}") for n in range(3)]]
+    sent = model(k, *steps, edit(f"{WRONG}  # 5", RIGHT), run(), *[run(f"echo {n}") for n in range(3)], "Done.")
+    turn(k)
+    red, green = notes(sent)
+    assert "did not all pass" in red and "passes" in green, "once while the tests are red, and once more when they pass: that is news"
 
 
 @pytest.mark.parametrize("output, code, passed", [
@@ -426,13 +444,15 @@ SEEN = "I'll start by running the failing tests to see the actual errors.\n\n`ru
     SEEN, "I'll run the failing tests now.", "One left. Let me run the full suite:", "Let me look at the tests.", "Let me run it once more.\n\n```bash\npytest -q\n```", "Let me check why there is no output.",
 ])
 def test_a_step_that_is_only_written_down_is_asked_for_once(k, said: str) -> None:
-    sent = model(k, said, run("echo real-$((40+2))"), "It says real-42.")
+    once_more = [said] if said == SEEN else []  # a call as text: first the same request goes out again, and only then it is asked
+    sent = model(k, said, *once_more, run("echo real-$((40+2))"), "It says real-42.")
     events, done = turn(k)
+    assert not once_more or sent.pop(1) == sent[0]
     assert "real-42" in told(sent) and done["final_text"] == "It says real-42." and done["ok"]
     assert "If the person only wanted a plan or an explanation" in told(sent, 1) and "give the same answer again as it is" in told(sent, 1)
-    sent = model(k, said, said, "never asked for")
+    sent = model(k, said, *once_more, said, "never asked for")
     done = turn(k, max_rounds=8)[1]
-    assert len(sent) == 2 and done["final_text"] == said and done["ok"]
+    assert len(sent) == 2 + len(once_more) and done["final_text"] == said and done["ok"]
 
 
 PLAN = "I would begin with the tests, then change the minus in `add`. Let me look at the tests first."

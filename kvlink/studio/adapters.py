@@ -41,7 +41,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
-from kvlink import host_memory, kept_start
+from kvlink import host_memory, kept_start, whose_code
 from kvlink.model_settings import CODING, DIRECT, OWN_KEYS, THINKING, claude_takes, least_thinking, sampling_for
 from kvlink.refused_call import refused_call
 from kvlink.studio import at_once, mailbox, moves, stopping, too_long
@@ -4748,8 +4748,8 @@ def _tool_failed(name: str, text: str) -> bool:
     if name == "undo_last_answer":  # see `take_back`
         return text.startswith("Nothing was taken back.")
     if name == "run_command":
-        ended = re.search(r"^exit=(-?\d+) elapsed=.*$", text, re.M)
-        return ended is None or ended[1] != "0" or "[TIMEOUT" in ended[0]
+        ended = re.search(r"^exit=(-?\d+)(?: \((.*)\))? elapsed=.*$", text, re.M)
+        return ended is None or ended[1] != "0" and not whose_code.is_no_failure(ended[2] or "")
     return text.lstrip().startswith('{"ok": false')
 
 

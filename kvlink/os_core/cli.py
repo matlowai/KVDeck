@@ -16,6 +16,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence, TextIO
 
+from kvlink import whose_code
 from kvlink.shown_name import plain_text, shown_name
 from kvlink.studio.adapters import (
     DEFAULT_THINKING_MAX_TOKENS,
@@ -494,7 +495,7 @@ def format_compact_diff_summary(
     if result.get("aborted"):
         return f"[aborted] {tname}"
     if not ok:
-        err_detail = result.get("error") or f"exit={result.get('exit_code')}"
+        err_detail = result.get("error") or whose_code.shown(result)
         return f"[error] {tname}: {err_detail}"
 
     if tname == "edit":
@@ -513,7 +514,7 @@ def format_compact_diff_summary(
         path = str(result.get("path") or arguments.get("path") or "")
         return f"[done] read {path} ({result.get('total_lines', 0)} lines)"
     if tname in ("bash", "run_command"):
-        return f"[done] {tname} exit={result.get('exit_code', 0)}"
+        return f"[done] {tname} {whose_code.shown(result)}"
     if tname == "mcp_discover":
         return f"[done] mcp_discover matched={result.get('matched', 0)} ({result.get('latency_ms', 0)}ms)"
     if tname == "mcp_call":

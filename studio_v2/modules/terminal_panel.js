@@ -91,7 +91,7 @@ export function createTerminalPanel({ store = globalThis.localStorage, over = ()
     const host = $("terminal-output");
     if (!host || active !== "output") return;
     const down = host.scrollHeight - host.scrollTop - host.clientHeight < 40;
-    host.innerHTML = outputs.length ? outputs.map((o) => `<details class="output-one"${o === outputs.at(-1) ? " open" : ""}><summary><span class="output-exit ${o.exit ? "is-bad" : "is-good"}">${o.exit ? `ended with ${o.exit}` : "done"}</span> <code>${escapeHtml(o.command)}</code>
+    host.innerHTML = outputs.length ? outputs.map((o) => `<details class="output-one"${o === outputs.at(-1) ? " open" : ""}><summary><span class="output-exit ${o.failed ?? o.exit ? "is-bad" : "is-good"}">${o.exit ? `ended with ${o.exit}` : "done"}${o.exit_of ? ` (${escapeHtml(o.exit_of)})` : ""}</span> <code>${escapeHtml(o.command)}</code>
       <span class="code-tab-from">${escapeHtml(o.who || "KVDeck's agent")}, ${new Date(o.ts * 1000).toTimeString().slice(0, 5)}</span></summary><pre>${escapeHtml(o.text || "(it printed nothing)")}</pre></details>`).join("")
       : '<div class="change-none">When an agent runs a command, it stands here with what it printed.</div>';
     if (down) host.scrollTop = host.scrollHeight;

@@ -38,6 +38,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable, Generator, Iterable, Iterator, Mapping, Optional, Sequence, TextIO
 
+from kvlink import whose_code
 from kvlink.shown_name import plain_text, shown_name
 from kvlink.typed_text import as_typed
 
@@ -324,7 +325,7 @@ def format_ansi_diff_preview(
     if result.get("aborted"):
         return _style(f"[aborted] {tname}", ANSI_YELLOW, enabled=color)
     if not ok:
-        err_detail = result.get("error") or f"exit={result.get('exit_code')}"
+        err_detail = result.get("error") or whose_code.shown(result)
         return _style(f"[error] {tname}: {err_detail}", ANSI_RED, enabled=color)
 
     if tname == "edit":
@@ -400,7 +401,7 @@ def format_ansi_diff_preview(
         return _style(f"[done] read {path} ({part}{total} lines)", ANSI_CYAN, enabled=color)
 
     if tname == "bash":
-        return _style(f"[done] bash exit={result.get('exit_code', 0)}", ANSI_CYAN, enabled=color)
+        return _style(f"[done] bash {whose_code.shown(result)}", ANSI_CYAN, enabled=color)
 
     if tname == "mcp_discover":
         matched = int(result.get("matched", len(result.get("cards") or ())))
@@ -1120,7 +1121,9 @@ class KVDeckTUI:
             )
             if line := self.runtime.tools.left_running():
                 self._write(_style(f"{line}\n", ANSI_DIM, enabled=self.ansi))
-            if on_interrupt is not None:
+            if self._typed_ahead[:1] in (["/quit"], ["/exit"]):
+                steered_text = None  # they want to leave, so nobody asks how it should go on
+            elif on_interrupt is not None:
                 steered_text = on_interrupt()
             else:
                 steered_text = self._prompt_steer_correction()
@@ -1159,6 +1162,9 @@ class KVDeckTUI:
             pressed = [known.get(part.strip().lower()) for part in line.split("\n") if part.strip()]
             if pressed and all(pressed):  # a second one so soon after the first is a slip
                 return str(pressed[0])
+            if line.strip().lower() in ("/quit", "/exit"):  # typed at the question: no, nothing more of this answer, and then the end
+                self._typed_ahead.insert(0, line.strip().lower())
+                raise KeyboardInterrupt
             if line.strip():  # typed while the answer was written, before the question was there
                 self._typed_ahead.append(line)
                 self._write("That is kept for your next question. Please answer y or n.\n")

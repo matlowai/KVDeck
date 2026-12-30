@@ -769,7 +769,7 @@ class Work:
     def _command(self, agent: Party, a: Mapping[str, Any], job: Optional[Question]) -> tuple[str, dict[str, Any]]:
         wish = job if isinstance(job, Wish) else None
         with self._box_for(agent, job) as box:
-            res = box.execute("run_command", {"command": a["command"], "timeout": a.get("seconds") or 60})
+            res = box.execute("run_command", {"command": a["command"], "timeout": a.get("seconds")})
         if job is not None and job.stopped:
             raise No("The command was stopped. What it had changed until then stays.")
         if "exit_code" not in res:

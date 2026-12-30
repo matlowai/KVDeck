@@ -53,7 +53,8 @@ export function testedLine(receipt) {
     return hasTests ? "KVDeck saw no tests run after the last change of a file." : "";
   }
   const codeOf = (e) => Number(/\nexit=(-?\d+)/.exec(e.raw_text)?.[1]);
-  const cut = (e) => codeOf(e) < 0 || /\nexit=[^\n]*\[/.test(e.raw_text) || Boolean((receipt.aborted || receipt.stopped || receipt.timed_out) && e === events.at(-1) && codeOf(e));
+  const known = (r) => !r.piped || typeof r.e.tests_passed === "boolean"; // KVDeck knows how the tests themselves ended, not only what `tail` gave
+  const cut = (e) => codeOf(e) < 0 || /\nexit=[^\n]* \[(?:TIMEOUT|Ended by KVDeck)/.test(e.raw_text) || Boolean((receipt.aborted || receipt.stopped || receipt.timed_out) && e === events.at(-1) && codeOf(e));
   const counted = after.map((r) => ({ ...r, counts: countsIn(r.e.raw_text), cut: cut(r.e) }));
   const whole = counted.filter((r) => !r.cut);
   // where nothing at all has changed since, a test that failed counts more than others that passed later; and a run of all more than one of a few
@@ -64,11 +65,11 @@ export function testedLine(receipt) {
   const words = all.length > 100 ? `${all.slice(0, 97)}...` : all;
   if (counts?.failed) return `Not all tests passed after the last change, ${counts.failed} failed: ${words}`;
   if (last.cut) return `The tests after the last change were stopped before their end: ${words}`;
-  if (code && !last.piped) return `The tests after the last change ended with an error (exit code ${code}): ${words}`;
-  if (!counts && last.piped) return `Tests ran after the last change, and KVDeck cannot see how they ended: ${words}`;
+  if (last.e.tests_passed === false || (code && known(last) && !last.e.tests_passed)) return `The tests after the last change ended with an error (exit code ${code}): ${words}`;
+  if (!counts && !known(last)) return `Tests ran after the last change, and KVDeck cannot see how they ended: ${words}`;
   const how = (r) => `${r.words.length > 100 ? `${r.words.slice(0, 97)}...` : r.words}, ${r.counts?.passed ? `${r.counts.passed} passed` : "without an error"}`;
   if (!last.some) return `Tests after the last change: ${how(last)}.`;
-  const each = new Map(whole.filter((r) => !codeOf(r.e) && (r.counts || !r.piped)).map((r) => [r.words, how(r)]));
+  const each = new Map(whole.filter((r) => (r.e.tests_passed ?? !codeOf(r.e)) && (r.counts || known(r))).map((r) => [r.words, how(r)]));
   each.delete(last.words); // the last one stands first
   const others = [...each.values()].reverse();
   return `Tests after the last change: ${[how(last), ...others.slice(0, 2)].join("; ")}${others.length > 2 ? `; and ${others.length - 2} more` : ""}. KVDeck saw no run of all tests.`;

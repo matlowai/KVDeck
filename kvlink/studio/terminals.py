@@ -25,6 +25,7 @@ from typing import Any, Iterator, Mapping, Optional
 from kvlink import project_python
 from kvlink.studio import ordinary_harm
 from kvlink.studio.ordinary_harm import Program
+from kvlink.whose_code import as_given
 
 # Not `pty.fork`: its second shell inherits the open end of the first one, and after `nohup` a shell would not hear that KVDeck is gone.
 _BECOMES_THE_SHELL = (
@@ -126,8 +127,8 @@ class Session:
             if os.path.isdir("/proc/self"):
                 with open(f"/proc/{front}/cmdline", "rb") as f:
                     words = f.read().split(b"\0")
-                return " ".join([os.path.basename(words[0].decode(errors="replace")), *(w.decode(errors="replace") for w in words[1:3])]).strip() or "a program"
-            return subprocess.run(["ps", "-o", "command=", "-p", str(front)], capture_output=True, text=True, timeout=5).stdout.strip()[:60] or "a program"
+                return " ".join([os.path.basename(words[0].decode(errors="replace")), *(as_given(w.decode(errors="replace")) for w in words[1:3])]).strip() or "a program"
+            return as_given(subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(front)], capture_output=True, text=True, timeout=5).stdout).strip()[:60] or "a program"
         return "a program"
 
 
@@ -446,11 +447,11 @@ class Terminals:
         for t in self.all():
             t.close()
 
-    def note(self, command: str, who: str, exit_code: int, text: str) -> None:
-        """A command of an agent has ended. `text`: what the agent got, so without what is hidden from it."""
+    def note(self, command: str, who: str, exit_code: int, text: str, exit_of: str = "", failed: Optional[bool] = None) -> None:
+        """A command of an agent has ended. `text`: what the agent got, so without what is hidden from it. `exit_of`: whose code it is."""
         with self._lock:
             self._noted += 1
-            self._outputs.append({"n": self._noted, "command": command, "who": who, "exit": exit_code, "text": text, "ts": time.time()})
+            self._outputs.append({"n": self._noted, "command": command, "who": who, "exit": exit_code, "exit_of": exit_of, "failed": exit_code != 0 if failed is None else failed, "text": text, "ts": time.time()})
             room = self.kernel.config_store.get("terminal_keep_mb") * 2**20
             while len(self._outputs) > 1 and sum(len(o["text"]) for o in self._outputs) > room:
                 del self._outputs[0]

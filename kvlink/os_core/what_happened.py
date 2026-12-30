@@ -40,7 +40,7 @@ class WhatHappened:
         self.tools = 0
         self.changed: dict[str, str] = {}  # file -> "changed", "new" or "deleted"
         self.took_back = False  # what an earlier answer had changed (`undo_last_answer`)
-        self.commands: list[tuple[str, Any, bool]] = []  # command, exit code, stopped before its end
+        self.commands: list[tuple[str, Any, bool, Any, bool]] = []  # command, exit code, stopped before its end, whose code it is (None: not known), failed
 
     def _is(self, path: str, what: str) -> None:
         before = self.changed.get(path)
@@ -66,7 +66,7 @@ class WhatHappened:
         self.took_back = self.took_back or tool == "undo_last_answer" and bool(res.get("mutated_paths"))
         if tool in ("bash", "run_command"):
             if "exit_code" in res:  # without one it was refused and did not run
-                self.commands.append((str(res.get("command") or ""), res["exit_code"], bool(res.get("aborted") or res.get("timed_out"))))
+                self.commands.append((str(res.get("command") or ""), res["exit_code"], bool(res.get("aborted") or res.get("timed_out")), res.get("exit_of"), bool(res.get("failed", res["exit_code"] != 0))))
         elif res.get("ok") and res.get("path") and (tool == "write" or tool == "edit" and res.get("replaced")):
             self._is(str(res["path"]), "new" if res.get("created") else "changed")
         elif res.get("ok") and tool in ("write_file", "edit_file"):
@@ -83,10 +83,10 @@ class WhatHappened:
         said = (", ".join(files) or "no file changed") + ("; the change of an earlier answer was taken back" if self.took_back else "")
         if not self.commands:
             return f"What was really done: {said}; no command was run."
-        command, code, stopped = self.commands[-1]
-        failed = sum(c != 0 for _, c, _ in self.commands)
+        command, code, stopped, whose, _ = self.commands[-1]
+        failed = sum(bad for *_, bad in self.commands)
         n = len(self.commands)
-        end = "was stopped" if stopped else f"ended with exit code {code}{' (that of its last part)' if _piped(command) else ''}"
+        end = "was stopped" if stopped else f"ended with exit code {code}{f' ({whose})' if whose else ' (that of its last part)' if whose is None and _piped(command) else ''}"
         runs = "1 command run" if n == 1 else f"{n} commands run, {failed or 'none'} of them with an error; the last"
         return f"What was really done: {said}; {runs}: `{_short(command)}` {end}."
 
@@ -94,5 +94,5 @@ class WhatHappened:
         """`short`: for the window, where a plain question should not carry a whole sentence."""
         return {
             "type": "what_happened", "text": self.line(), **({} if self.tools else {"short": "No file was read or changed, and no command was run."}), "files": dict(sorted(self.changed.items())),
-            "commands": [{"command": c, "exit_code": code, "aborted": stopped} for c, code, stopped in self.commands],
+            "commands": [{"command": c, "exit_code": code, "aborted": stopped} for c, code, stopped, *_ in self.commands],
         }

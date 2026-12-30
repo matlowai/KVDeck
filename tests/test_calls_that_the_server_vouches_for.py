@@ -65,6 +65,8 @@ def test_nobody_reads_a_call_out_of_a_signed_reply(program: Any, name: str) -> N
     this = program(name)
     for form in FORMS:
         for before, after in (("It says:\n\n", "\n\nThat was run."), ("It says: ", ""), ("", "")):
+            if not before and name != "chat":  # nothing but a call: that is no answer of an agent, and it is asked (`only_calls`)
+                continue
             text = quote(this, form, before, after)
             assert this.asks(signed(pieces(text)), say("never asked for"), say("nor this")) == (1, [], text, text), (form, before)
     assert not list(this.ws.glob("did_it*"))
@@ -172,7 +174,7 @@ GARBLED = [  # the first replies of two runs of Qwen4 that ended there, December
 
 
 @pytest.mark.parametrize("text, asked, is_it", [
-    (MEANT[0], "Make the tests pass.", True), (MEANT[0], "Only tell me what you would run.", False), (FORMS["Qwen"], "", False), ("NOTES.md says:\n\n" + FORMS["Qwen"], "", False),
+    (MEANT[0], "Make the tests pass.", True), (MEANT[0], "Only tell me what you would run.", False), (FORMS["Qwen"], "", True), (FORMS["Qwen"], "Only tell me what you would run.", False), ("NOTES.md says:\n\n" + FORMS["Qwen"], "", False),
     ("I'll run the tests.\n\n" + FORMS["Qwen"] + "\n\nThat is what the old agent wrote.", "", False),
     (GARBLED[0], "Make the tests pass.", True), (GARBLED[1], "Make the tests pass.", True), (GARBLED[0], "Only tell me what you would run.", False),
     (GARBLED[0] + "\n\nThat is what the old agent wrote.", "", False), ("NOTES.md says:\n\n" + GARBLED[0].partition("\n\n")[2], "", False), ("I'll quote it:\n\n```\n" + GARBLED[0].partition("\n\n")[2] + "\n```", "", False),

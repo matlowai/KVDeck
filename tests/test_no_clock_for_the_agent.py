@@ -101,7 +101,7 @@ def test_none_as_shipped_and_no_highest() -> None:
 def test_a_command_ends_by_its_own_time_and_the_agent_goes_on(k) -> None:
     sent = model(k, call("run_command", command="echo begun; sleep 600", timeout=8), "It hung.")
     done = turn(k)[1]
-    assert "TIMEOUT KILLED" in told(sent) and "begun" in told(sent) and done["ok"] and done["wall_s"] < 120
+    assert "Ended by KVDeck after 8 s, the time that you gave" in told(sent) and "begun" in told(sent) and done["ok"] and done["wall_s"] < 120
 
 
 def test_a_time_that_no_system_can_wait_for(k) -> None:

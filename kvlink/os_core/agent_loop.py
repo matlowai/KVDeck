@@ -264,7 +264,8 @@ def _fit_json(text: str, room: int) -> str:
 
 def _bash_for_model(result: Mapping[str, Any]) -> str:
     """The result of a command as JSON. If it is too long, the end of both outputs stays, where a test run has its errors."""
-    result = with_shown_names(result)
+    inside = ("failed", "tests_passed", "shell_exit_code", *(() if result.get("exit_of") else ("exit_of",)))  # for KVDeck itself
+    result = {k: v for k, v in with_shown_names(result).items() if k not in inside}
     whole = json.dumps(result, ensure_ascii=False)
     if len(whole) <= 4800:
         return whole
@@ -566,7 +567,7 @@ class AgentLoop:
                     "type": "object",
                     "properties": {
                         "command": {"type": "string"},
-                        "timeout": {"type": "integer"},
+                        "timeout": {"type": "integer", "description": "Seconds until it is ended. 120 if left out."},
                     },
                     "required": ["command"],
                 },

@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
-from kvlink import project_python
+from kvlink import project_python, whose_code
 from kvlink.edits_made import ALREADY, EditsMade, not_to_make
 from kvlink.git_safe import ignored_paths
 from kvlink.folder_walk import PICTURE_LIMIT, walk_names, walk_place
@@ -935,12 +935,13 @@ class WorkspaceKVTools:
         timeout: int,
         on_output: Optional[Callable[[str], Any]] = None,
         abort_event: Optional[threading.Event] = None,
-    ) -> tuple[int, str, str, bool]:
+    ) -> tuple[whose_code.Codes, str, str, bool]:
         """Run `bash -lc` in a new session, streaming stdout/stderr chunks and honoring `abort_event` via `os.killpg`."""
         from kvlink.studio.terminals import CommandOver  # here, to keep the import of this module light
 
+        watch = whose_code.Watch(command)
         proc = subprocess.Popen(
-            ["bash", "-lc", command],
+            ["bash", "-lc", watch.line],
             cwd=str(self.workspace_root),
             env=dict(env),
             stdout=subprocess.PIPE,
@@ -1038,9 +1039,12 @@ class WorkspaceKVTools:
                             stderr_parts.append(chunk)
                         if on_output is not None:
                             try:
-                                on_output(chunk)
+                                on_output(watch.clean(chunk))
                             except Exception:
                                 pass
+        except BaseException:
+            watch.forget()
+            raise
         finally:
             proc.poll()
             shell.shell_ended()
@@ -1090,7 +1094,8 @@ class WorkspaceKVTools:
             except Exception:
                 self._terminate_process_group(proc)
         exit_code = int(proc.returncode) if proc.returncode is not None else (-15 if aborted else 0)
-        return exit_code, "".join(stdout_parts), "".join(stderr_parts), aborted
+        out, err = watch.clean("".join(stdout_parts)), watch.clean("".join(stderr_parts))
+        return watch.over(exit_code, out, cut_off=aborted), out, err, aborted
 
     def left_running(self) -> str:
         """One line about what the commands since the last call have started and what still runs, with the way to end it. Empty: nothing."""
@@ -1203,7 +1208,7 @@ class WorkspaceKVTools:
             )
 
         if memo_run is not None:
-            exit_code = int(memo_run["exit_code"])
+            codes = whose_code.read(command, int(memo_run["exit_code"]), "")
             stdout_txt = str(memo_run["stdout"])
             stderr_txt = str(memo_run["stderr"])
             if on_output is not None:
@@ -1218,7 +1223,7 @@ class WorkspaceKVTools:
                     except Exception:
                         pass
         else:
-            exit_code, stdout_txt, stderr_txt, aborted = self._run_streaming_bash(
+            codes, stdout_txt, stderr_txt, aborted = self._run_streaming_bash(
                 command,
                 env=env,
                 timeout=max(1, int(timeout)),
@@ -1288,10 +1293,10 @@ class WorkspaceKVTools:
                         self.pytest_memoizer._outputs_by_key.pop(memo_run["cache_key"], None)
 
         res_out: dict[str, Any] = {
-            "ok": (not aborted) and (exit_code == 0),
+            "ok": not aborted and not codes.failed,
             "tool": "bash",
             "command": command,
-            "exit_code": exit_code,
+            **codes.as_result(),
             "aborted": aborted,
             "stdout": stdout_txt,
             "stderr": stderr_txt,

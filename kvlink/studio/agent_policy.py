@@ -41,14 +41,16 @@ from kvlink import written_calls
 from kvlink.refused_call import MOST_REFUSALS, for_the_model, for_the_person
 from kvlink.shown_name import shown_name, with_shown_names
 from kvlink.studio.adapters import (
+    CloudAdapter,
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
+    OpenRouterAdapter,
     extract_cached_tokens,
     came_without_state,
     select_compose_mode_for_k,
     takes_kept_at,
 )
-from kvlink.studio import after_edit, asked_file, take_back
+from kvlink.studio import after_edit, asked_file, other_name, take_back
 from kvlink.studio.agent_room import FEW_CHARS, Room, as_file, sure
 from kvlink.studio.cloud_models import BrokeOff, shown_address
 from kvlink.studio.cut_note import cut_at_line, read_window
@@ -2874,6 +2876,11 @@ class CodingAgentRunner:
         while (left := end - time.perf_counter()) > 0 and not self._aborted and not self.mailbox.waiting(mailbox.NEXT_STEP):
             self._answer.wait(threading.Event(), min(1.0, left))
 
+    def _costs_nothing(self) -> bool:
+        """Whether a request more is only a second of the person's own server. A paid one gets a word instead (`_meant_or_not`), as before."""
+        adapter = self.kernel.adapter
+        return not isinstance(adapter, (CloudAdapter, OpenRouterAdapter)) and other_name.of_their_own(urllib.parse.urlsplit(str(getattr(adapter, "base_url", ""))).hostname or "localhost")
+
     def _how_to_call(self) -> str:
         if getattr(self.policy, "_use_native_tools", False):
             return "Call it again through the tool functions you were given, not as text."
@@ -3072,6 +3079,7 @@ class CodingAgentRunner:
         unreadable_in_a_row = 0
         asked_again = False  # to write a call without a mark properly
         asked_to_do_it = False  # what it had only announced
+        asked_anew = not self._costs_nothing()  # the same request once more, after a reply with its call as text
         may_stand = ""  # the reply that it was asked about just now. Without a call behind it, it is the answer
         there = ""  # the answer behind which KVDeck has asked something. A model can give it once more, and the person does not get it twice
         asked_at = 0  # how many tools had run by then
@@ -3125,7 +3133,7 @@ class CodingAgentRunner:
             except Exception:
                 pass
 
-        only_commands = round_notes.OnlyCommands()
+        only_commands = round_notes.OnlyCommands(limited=self.max_rounds is not None or self.timeout_s is not None)
         circles, came_since = round_notes.Circles(), False
         consecutive_read_only_rounds = 0
         wrapup_nudge_sent = False
@@ -3286,6 +3294,8 @@ class CodingAgentRunner:
             self.so_far["reader"] = reader
             shown_parts: list[str] = []
             ends_with_a_call = False  # one that counts as quoted, with nothing behind it (`quoted_calls`): the block in front of it may only lack its end
+            may_ask_anew = not asked_anew and bool(tool_names) and not there and not answered and (self.max_rounds is None or round_idx < self.max_rounds)
+            held = written_calls.HeldBack(tool_names) if may_ask_anew else None
             untold: list[str] = []  # of a reply behind `there`, until it is known whether it says something else
             native_tool_calls: list[dict[str, Any]] = []
             last_stats: dict[str, Any] = {}
@@ -3364,7 +3374,7 @@ class CodingAgentRunner:
                         shown_parts.append(shown)
                         if there:
                             untold.append(shown)
-                        else:
+                        elif shown := held.feed(shown) if held is not None else shown:
                             yield ("token", {"delta": shown, "round": round_idx})
                     if reader.ended_at is not None:  # the results come next, and the model would only make them up
                         last_stats = {"finish_reason": "tool_calls", "completion_tokens": len(content_parts) + round_think_chunks}
@@ -3414,8 +3424,13 @@ class CodingAgentRunner:
                 shown_parts.append(rest)
                 if there:
                     untold.append(rest)
-                else:
+                elif rest := held.feed(rest) if held is not None else rest:
                     yield ("token", {"delta": rest, "round": round_idx})
+            whole = "".join(content_parts)
+            anew = (may_ask_anew and not (self._aborted or expired() or broke or reader.calls or native_tool_calls or last_stats.get("refused_call")) and last_stats.get("finish_reason") != "length"
+                    and (written_calls.only_calls(whole, tool_names.__contains__) if tool_events else written_calls.wrote_a_call(whole, tool_names, user_prompt)))
+            if held is not None and not anew and (rest := held.rest()):
+                yield ("token", {"delta": rest, "round": round_idx})
             more = there and _more_than(there, "".join(untold), half=self._aborted or expired() or broke is not None or last_stats.get("finish_reason") == "length", ran=self.so_far["ran"])
             if more:
                 yield ("token", {"delta": f"\n\n{more}", "round": round_idx})
@@ -3506,6 +3521,12 @@ class CodingAgentRunner:
                     self.policy.record_assistant_reply(final_text)
                 break
 
+            if anew:  # nothing has run, and the reply goes nowhere: the next request is this one again. KVDeck sends no seed, so the server draws another answer
+                asked_anew, final_text = True, ""
+                self.so_far["asked_anew"] = whole
+                yield ("tool_parse_error", {"round": round_idx, "errors": [written_calls.ANEW], "will_retry": True})
+                continue
+
             calls, parse_errors = list(reader.calls), _for_the_agent(reader.errors)
             asked_again = asked_again or reader.without_a_mark and not calls
             if native_tool_calls:
@@ -3593,8 +3614,10 @@ class CodingAgentRunner:
                     break
                 consecutive_cutoffs = refused_in_a_row = 0
                 may_go_on = (self.max_rounds is None or round_idx < self.max_rounds) and not expired()
+                # the same request brought a call as text again: then in any form, since otherwise the run ends with `{"name": "run_command", ...}` as its answer
+                again = "asked_anew" in self.so_far and not tool_events and written_calls.wrote_a_call(reply, tool_names, user_prompt)
                 not_so = take_back.TOOL in tool_names and not tool_events and written_calls.says_it_takes_back(reply, user_prompt)
-                if may_go_on and tool_names and not asked_to_do_it and (not_so or
+                if may_go_on and tool_names and not asked_to_do_it and (not_so or again or
                         ends_with_a_call and reply.rstrip().endswith("\n</function>") and not there or written_calls.no_answer_yet(reply, tool_names.__contains__, user_prompt)):
                     asked_to_do_it = True  # once in a run
                     why = written_calls.NOT_TAKEN_BACK if not_so else written_calls.NOT_DONE
@@ -3714,6 +3737,7 @@ class CodingAgentRunner:
                         "mutated_paths": list(out.get("mutated_paths") or []),
                         "approval_required": bool(out.get("approval_required")),
                         "denied": bool(out.get("denied")),
+                        **({"tests_passed": out["tests_passed"]} if out.get("tests_passed") is not None else {}),
                     })
                     _emit_tl("timeline_span_end", {
                         "thread_id": getattr(self.kernel, "active_thread_id", None),
@@ -3911,6 +3935,7 @@ class CodingAgentRunner:
             "final_text": "" if timed_out else final_text,
             "messages": messages_read,
             **({"repeated": repeated} if repeated else {}),
+            **({"asked_anew": self.so_far["asked_anew"][:4000]} if "asked_anew" in self.so_far else {}),  # what the model wrote and nobody was shown
             **getattr(self.policy, "asked_file", {}),
         }
         if self._aborted:  # what was written so far stays, but no half tool call

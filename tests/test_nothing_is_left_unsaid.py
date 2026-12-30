@@ -250,7 +250,7 @@ def test_a_new_list_of_models_counts_also_on_a_full_disk(tmp_path: Path, monkeyp
 def test_a_command_that_runs_out_of_time_gives_what_it_said(plain, watched: bool) -> None:  # noqa: F811
     box = CodingToolbox(plain, auto_approve_commands=True, on_command_chunk=(lambda *a: None) if watched else None)
     res = box.execute("run_command", {"command": "echo begun; echo odd >&2; echo made > made.txt; sleep 30; echo never", "timeout": 1})
-    assert "TIMEOUT" in res["raw_text"] and res["raw_text"].count("begun\n") == 1 + ("begun" in res["raw_text"].split("\n")[0]) * 0
+    assert "Ended by KVDeck after 1 s" in res["raw_text"] and res["raw_text"].count("begun\n") == 1 + ("begun" in res["raw_text"].split("\n")[0]) * 0
     assert "odd" in res["raw_text"] and "made.txt" in str(res["mutated_paths"]) and not res["ok"]
 
 
@@ -258,7 +258,7 @@ def test_a_command_that_runs_out_of_time_gives_what_it_said(plain, watched: bool
 def test_also_when_something_that_it_started_lives_on(plain) -> None:  # noqa: F811
     box = CodingToolbox(plain, auto_approve_commands=True)
     res = box.execute("run_command", {"command": "echo begun; setsid sleep 12 & sleep 30", "timeout": 1})
-    assert "TIMEOUT" in res["raw_text"] and "\nbegun" in res["raw_text"]
+    assert "Ended by KVDeck after 1 s" in res["raw_text"] and "\nbegun" in res["raw_text"]
 
 
 # --- services ---
