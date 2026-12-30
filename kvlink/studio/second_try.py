@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Optional, Sequence
 
 from kvlink.shown_name import shown_name
-from kvlink.studio import kept_texts, mailbox
+from kvlink.studio import kept_texts, mailbox, thoughts
 from kvlink.studio.git_reading import git_may_change
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, is_no_file
 from kvlink.studio.undo_marks import last_steps, mark as _mark
@@ -604,6 +604,9 @@ def _both(one: Mapping[str, Any], two: Mapping[str, Any]) -> dict[str, Any]:
         out[k] = [*one[k], *(_later(x, one["rounds"]) if isinstance(x, Mapping) else x for x in two[k])]
     out["bricks_mounted"] = list(dict.fromkeys(out["bricks_mounted"]))
     out["thinking_text"] = "\n\n".join(t for t in (one["thinking_text"], two["thinking_text"]) if t)
+    if one.get(thoughts.NOTE) and two.get(thoughts.NOTE):
+        before = len(out["thinking_text"]) - len(two["thinking_text"])
+        out[thoughts.NOTE] = {**one[thoughts.NOTE], "steps": [*one[thoughts.NOTE]["steps"], *thoughts.moved(two[thoughts.NOTE]["steps"], before, one["rounds"])]}
     out["max_gen"], out["peak_p_loop"] = max(one["max_gen"], two["max_gen"]), max(one["peak_p_loop"], two["peak_p_loop"])
     out["min_headroom_tokens"] = min(one["min_headroom_tokens"], two["min_headroom_tokens"])
     out["mean_gen"] = round(out["total_gen"] / max(1, out["rounds"]), 1)

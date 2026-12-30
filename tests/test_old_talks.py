@@ -490,3 +490,27 @@ def test_17_odd_files_and_lines_do_not_stop_c(ws: Path, texts: Texts) -> None:
     for _ in range(2):
         assert go_on(ws, texts) == "One\u2028two\x85three"
     assert len(said(texts.asked[-1])) == 5
+
+
+def test_the_copies_are_on_the_disk_before_the_old_ones_go_and_no_other_disk_is_waited_for(ws: Path, texts: Texts, monkeypatch: pytest.MonkeyPatch) -> None:
+    old_talk(ws)
+    order: list[str] = []
+    fsync, unlink = os.fsync, Path.unlink
+    monkeypatch.setattr(os, "sync", lambda: pytest.fail("it waits for every disk of the computer"), raising=False)
+
+    def written(fd: int) -> None:
+        order.append(f"out {os.readlink(f'/proc/self/fd/{fd}')}")
+        fsync(fd)
+
+    def goes(self: Path, missing_ok: bool = False) -> None:
+        order.append(f"gone {self}")
+        unlink(self, missing_ok)
+
+    monkeypatch.setattr(os, "fsync", written)
+    monkeypatch.setattr(Path, "unlink", goes)
+    place = TalkPlace(ws)
+    assert "Taken out of the project: 1 of 1" in place.move()
+    gone = order.index(f"gone {ws / '.kv_os' / 'session.jsonl'}")
+    copy = next(p for p in place._home.glob("moved*/.kv_os/session.jsonl"))
+    for path in (copy, copy.parent, copy.parent.parent, copy.parent.parent.parent):
+        assert f"out {path}" in order[:gone], path

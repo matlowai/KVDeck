@@ -553,6 +553,9 @@ class LlamaCppAdapter:
                 self._id_to_key.update({h: k for h, k in gone.items() if h not in self._id_to_key})
         return {"ok": ok, "status": code, "evicted": data.get("evicted") or []}
 
+    def takes_thinking(self, model: str) -> bool:
+        return True  # `reasoning_content`, as llama.cpp's own server
+
     def build_completion_payload(
         self,
         model_id: str,

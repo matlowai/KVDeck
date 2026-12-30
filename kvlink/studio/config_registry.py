@@ -199,6 +199,20 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
             "Flare. With any other server nothing changes."
         ),
     ),
+    ConfigField(
+        key="keep_thinking",
+        group="generation",
+        label="What the model gets back of its own thinking",
+        kind="select",
+        default="full",
+        choices=("full", "what_matters", "off"),
+        description=(
+            "For the chat and the coding agent, here and in kvdeck chat. full: all that it thought before, so it still knows why it decided something. "
+            "This takes room; when room gets short, the oldest thinking leaves first and a line says so. what_matters: longer thinking is summed up "
+            "beside the work, and the whole goes along until the sum-up is there. off: nothing goes back. Your conversation keeps the thinking in any case. "
+            "Works with Flare, vLLM, SGLang, llama.cpp and Ollama; with Ollama nothing is summed up, the whole goes along."
+        ),
+    ),
     # --- Flare / Helios Engine ---
     ConfigField(
         key="max_concurrency",
@@ -1170,6 +1184,8 @@ class RuntimeConfigStore:
             self._values["compose_mode"] = self._known_compose_mode(
                 raw.get(self._COMPOSE_KEY, old if old == "decay_blend" else AUTO_COMPOSE_MODE)
             )
+            if raw.get("keep_thinking") in FIELD_BY_KEY["keep_thinking"].choices:
+                self._values["keep_thinking"] = raw["keep_thinking"]
 
     def _read_sampling(self, raw: Mapping[str, Any]) -> None:
         def usable(values: Any) -> dict[str, Any]:
@@ -1273,6 +1289,8 @@ class RuntimeConfigStore:
             raise KeyError(f"Unknown config key: {key!r}")
         if key == "compose_mode":
             return self.compose_setting()
+        if key == "keep_thinking":
+            self._read_compose_mode()
         return self._values[key]
 
     def on_disk(self, key: str) -> Any:

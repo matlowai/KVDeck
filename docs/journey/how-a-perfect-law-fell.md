@@ -276,7 +276,7 @@ The first word came about as late as without it: files that were not ready yet w
 
 *Found and repaired on December 22, 2026.* Joining pieces that were stored at different times is normal in other systems, such as [Cache-Craft](https://arxiv.org/abs/2502.15734). The closest work we know shows it for [judges that pick among candidate answers](https://arxiv.org/abs/2601.08343): their choice drifts when the stored candidates have not read each other. We did not find a test with files that look alike.
 
-Load some files, take them out, load others, then bring the first ones back. Now two files can be loaded together although neither has ever read the other. In ordinary files we saw almost no harm. In one project of look-alike settings files there was a lot:
+Load some files, take them out, load others, then bring the first ones back. Now two files can be loaded together although neither has ever read the other. With questions about real settings of ordinary files we saw no harm: 20 of 700 answers took another file's value, and 20 with plain text (December 30, 41 sets of files from 13 projects). When we planted a line of the same name in every file there was some: 48 of 1,392, and 5 with plain text. KVDeck sends the text of the file that you name along, and then it was 11 of 1,709 against 4. In one project of look-alike settings files there was a lot:
 
 | Right, questions between two files that never met | Before | With the repair | Compiled in one go | Files as plain text |
 |---|---|---|---|---|
@@ -287,7 +287,7 @@ Load some files, take them out, load others, then bring the first ones back. Now
 
 Real, unedited files, Qwen4 in Studio, thinking on, every question asked with two seeds. In the first three rows the files have at least 15% of their lines in common. In Isaac Lab the model gave the other file's value, or said that a loaded file was not there. The small differences in the other projects may be chance. We do not know why Isaac Lab is hit so hard. Its files are mostly the same names with other values.
 
-**The repair:** when two loaded files have at least a twentieth of their lines in common and neither has read the other, the later one is read again behind the earlier one. That limit is a cautious choice. The evidence below 15% is thin.
+**The repair:** when two loaded files have at least a twentieth of their lines in common and neither has read the other, the later one is read again behind the earlier one. That limit is a cautious choice. The evidence below 15% is thin. On December 30 we tried to repair all files that never met, alike or not. On the 41 new sets it did not help (27 mix-ups against 31, of 2,409 answers), so KVDeck does not do it.
 
 **What all repairs together cost** when the files change before *every* question, with 5 to 7 bricks loaded, where small files share a brick (counted without a model): in Flask, pytest and Django fewer than one brick in two questions is compiled again. In image-to-3dlab it is about 2 per question, in Space Station 3, in Transformers and Isaac Lab 4.
 

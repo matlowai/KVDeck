@@ -875,8 +875,9 @@ def declared_types(specs: Sequence[Mapping[str, Any]], schema: str = "parameters
 
 
 SHORT_ANSWER = 60  # words. The real ones had 15 and 22 (Dec 25); an answer that says so at the end of a long text has answered something
+_CHANGE_NOTHING = r"\b(?:do not|don't|dont|never|without) (?:run|chang|edit|touch|start|execut|do)\w*|\b(?:run|change|edit|touch|do) nothing\b"
 _ONLY_TELL = re.compile(  # in the question of the person
-    r"\b(?:only|just) (?:tell|say|explain|describe|answer)\b|\b(?:do not|don't|dont|never|without) (?:run|chang|edit|touch|start|execut|do)\w*|\b(?:run|change|edit|touch|do) nothing\b"
+    rf"\b(?:only|just) (?:tell|say|explain|describe|answer)\b|{_CHANGE_NOTHING}"
     r"|\b(?:what|how|which|where|why)\b[^.?!\n]*\bwould you\b|\bhow (?:will|do) you (?:start|begin)\b|\bwhat(?:'s| is| are|s)\b[^.?!\n]*\b(?:plan|steps?)\b", re.I)
 _A_SHELL_BLOCK = re.compile(  # `run_command` alone on a line, the command in a block under it, and behind that nothing but a remark in brackets
     r"^[ \t*_#>-]*`?run_command`?[ \t*_:]*\r?\n\s*```(?:bash|sh|shell|console|json)?[ \t]*\r?\n(?:(?!```).)+```\s*(?:[*_]*[(\[][^\n]*[)\]][*_]*\s*)?\Z", re.M | re.S)
@@ -1040,6 +1041,13 @@ class HeldBack:
         return out
 
 
+def _only_looks(text: str, known: Callable[[str], bool]) -> bool:
+    """Whether the calls in this text can change nothing and start nothing. "Change nothing" in the request does not speak of them. Seen on
+    December 30, 2026: a search as text was the whole answer to "Give the value of each and the file. Change nothing." """
+    names = [m[1] for m in _ONE_CODE_CALL.finditer(text)] if only_code_calls(text, known) else [str(c["name"]) for c in read_reply(text, known)[0]]
+    return bool(names) and all(re.match(r"(?:read|list|grep|search|find)(?:_|$)", n) for n in names)
+
+
 def no_answer_yet(text: str, known: Callable[[str], bool], asked: str = "") -> bool:
     """The same for a coding agent. It can also hold the command as text under the name of the tool. Seen on December 28, 2026: a run ended so
     after nine seconds, with nothing done. It is asked once whether it meant a call.
@@ -1048,7 +1056,7 @@ def no_answer_yet(text: str, known: Callable[[str], bool], asked: str = "") -> b
     any server it can have a form that nobody can read. Seen in 3 of 13,167 replies of Qwen4, each the first of its run: `<invoke name=...>` behind
     "I'll start by ...". It does not run, but the model is asked."""
     if _made_as_text(text, known) or only_calls(text, known):
-        return not _ONLY_TELL.search(asked)
+        return not _ONLY_TELL.search(asked) or _only_looks(text, known) and not _ONLY_TELL.search(re.sub(_CHANGE_NOTHING, "", asked, flags=re.I))
     block = _A_SHELL_BLOCK.search(text) if known("run_command") else None
     if block and does_it_now(text[: block.start()].rstrip().rpartition("\n")[2], True, True):
         return not _ONLY_TELL.search(asked)

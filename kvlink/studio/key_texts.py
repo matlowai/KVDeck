@@ -109,6 +109,14 @@ def says_nothing(line: str, any_word: bool = True) -> bool:
     return _usual_name(name, value)
 
 
+def holds_a_key(line: str) -> bool:
+    """Whether a line shows a key or a password, by the name in front of it or by its look, in whatever file it stands."""
+    said = _LINE.fullmatch(line)
+    name, value = (said[2], value_of(said[3])) if said else ("", "")
+    called = len(value) >= 6 and not _PLAIN.fullmatch(value) and _CALLED_SECRET.search(name) or _is_password(name, value)
+    return bool(called or _LIKE_A_KEY.search(line) or _IN_ADDRESS.search(line))
+
+
 def _is_prose(line: str) -> bool:
     """A line that says something, and that no other text has by chance."""
     return len(line) >= 12 and bool(re.search(r"[^\W\d_]{3}", line))

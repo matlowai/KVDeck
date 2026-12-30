@@ -156,3 +156,22 @@ def test_a_paid_service_gets_a_word_and_no_second_request(program: Any, address:
     this = program("agent, flare")
     this.adapter.base_url = address
     assert CodingAgentRunner(this.runs, mode="kv_os", model_id="m")._costs_nothing() is free
+
+
+SEARCH = ('<invoke name="grep_code">\n<parameter name="pattern">RELEASE_LABEL|PALETTE_LABEL</parameter>\n<parameter name="max_matches">20</parameter>\n</invoke>\n'
+          "</function>\n</tool_call>")  # December 30, 2026: the whole answer, and nobody asked for the call again because the request ended with "Change nothing."
+A_COMMAND = '<invoke name="run_command">\n<parameter name="command">make install</parameter>\n</invoke>'
+AN_EDIT = '<invoke name="edit_file">\n<parameter name="path">a.py</parameter>\n<parameter name="old_text">a</parameter>\n<parameter name="new_text">b</parameter>\n</invoke>'
+
+
+@pytest.mark.parametrize("asked", ["Give the value of each and the file. Change nothing.", "Which file sets the port? Don't edit anything.", "Look for the port without changing or running anything"])
+def test_change_nothing_does_not_speak_of_a_search(asked: str) -> None:
+    known = {"grep_code", "read_file", "run_command", "edit_file"}.__contains__
+    assert written_calls.no_answer_yet(SEARCH, known, asked) and written_calls.no_answer_yet(AS_CODE, known, asked)
+    for call in (A_COMMAND, AN_EDIT, f"{SEARCH}\n{A_COMMAND}"):
+        assert not written_calls.no_answer_yet(call, known, asked) and written_calls.no_answer_yet(call, known, "Repair the port")
+
+
+@pytest.mark.parametrize("asked", ["Only tell me what you would do. Change nothing.", "What would you look at first? Do not run anything.", "What are your next steps? Change nothing."])
+def test_who_only_wants_to_be_told_is_not_asked_again(asked: str) -> None:
+    assert not written_calls.no_answer_yet(SEARCH, {"grep_code"}.__contains__, asked)

@@ -267,7 +267,7 @@ def test_the_person_hears_that_an_earlier_answer_is_left_out(studio: Any) -> Non
     works(k, "kv_os", {})
     hide(k)
     first, second = works(k, "kv_os", {}, "And now?"), works(k, "kv_os", {}, "And then?")
-    assert MARK not in k.adapter.said() and lines(first) == ["An earlier answer is left out for the model: a file that stood behind is hidden from models now."]
+    assert MARK not in k.adapter.said() and lines(first) == ["An earlier answer is left out for the model: memo.md is hidden from models now."]
     assert not lines(second)
 
 

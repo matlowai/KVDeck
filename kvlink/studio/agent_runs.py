@@ -1317,12 +1317,12 @@ def _posts_away(part: str) -> bool:
                 places += [value] if curl and at and w[at] == "x" else []
             else:
                 places.append(w)
-        if not places or not all(map(_on_this_computer, places)):
+        if not places or not all(map(on_this_computer, places)):
             return True
     return False
 
 
-def _on_this_computer(address: str) -> bool:
+def on_this_computer(address: str) -> bool:
     with contextlib.suppress(ValueError):
         host = urllib.parse.urlsplit(address if "://" in address else f"//{address}").hostname or ""
         return host == "localhost" or host.endswith(".localhost") or host in ("::1", "0.0.0.0") or bool(re.fullmatch(r"127(?:\.\d{1,3}){3}", host))

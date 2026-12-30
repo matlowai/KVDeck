@@ -21,9 +21,10 @@ from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 EDIT_KEEPS_FRONT = True  # an edited or swapped-in brick uses the front of the brick it replaces, which was read before
-# Two bricks that never read each other, but stand behind different fronts, are left as they are. In 8 decks of ordinary files
-# with such a pair, 69 of 72 answers were right, 71 with one of the two compiled again and 70 with all files as plain text (one
-# run). Look-alikes share wording, and SHARED_WORDS takes care of them.
+# Two bricks that never read each other, but stand behind different fronts, are left as they are, unless they are alike
+# (SHARED_WORDS). For real settings that cost nothing: 20 of 700 answers took another file's value, plain text 20. With one line
+# of the same name in every file it was 48 of 1,392 against 5, and 11 of 1,709 against 4 with the text of the asked file along.
+# To store them all again did not help on 41 new decks: 27 mix-ups against 31, of 2,409 (December 30, 2026).
 MOST_TEXTS = 1024
 REPAIR_SAME_FRONT = True  # a brick put back beside one with the very same front is compiled again, or they hide each other
 MAX_FRONT_CHANGES = 3  # so many edits or removals of files in a front, then the brick is compiled again when idle

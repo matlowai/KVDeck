@@ -23,7 +23,7 @@ KEY = "loaded_after_forgetting"
 AHEAD = "forgotten_seen_first"  # `TalkPlace.seen_first`
 STAYS = (
     "The file itself stays on the disk. The conversation stays too, and its record on this computer, with what the model read, printed or noted. "
-    "Answers that quote the file go to the model again with your next questions; a new conversation begins without them."
+    "Answers that quote the file go to the model again with your next questions, but not what it thought with the file in front of it; a new conversation begins without them."
 )
 
 
@@ -150,6 +150,15 @@ class Since:
             return self._whole.get(n, 0.0) > max(at, this) or max(self._parts.get((n, p), 0.0) for p in part) > max(at, this)
 
         return [n for n in names if out(n)]
+
+    def ever(self, names: Iterable[Optional[str]], at: float) -> bool:
+        """Whether one of these files was forgotten after `at`, also if it was loaded again since: for what the model thought before that."""
+        forgotten = self._forgotten()
+        return any(forgotten.get(str(n), 0.0) > at for n in names if n)
+
+    def any_since(self, at: float) -> bool:
+        """Whether any file was."""
+        return any(when > at for when in self._forgotten().values())
 
     def any_of(self, names: Iterable[Optional[str]], at: float, part: Collection[str] = ()) -> bool:
         return bool(self.out_of(names, at, part))

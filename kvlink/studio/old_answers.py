@@ -20,6 +20,7 @@ from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Seque
 
 from kvlink.shown_name import shown_name
 from kvlink.studio import cut_answers, kept_texts
+from kvlink.studio.printed_lines import PREFIX
 
 MOST_NAMES = 3
 WITHHELD = "[This answer is left out here: it was given with a file that is hidden from models now.]"
@@ -106,6 +107,7 @@ def _behind(kernel: Any, turn: Mapping[str, Any]) -> tuple[frozenset[str], froze
     from kvlink.studio.kernel import files_read_by
 
     receipt = turn.get("receipt") or {}
+    kernel.printed.from_receipt(receipt)
     look = receipt.get("second_look") or {}
     named = [receipt.get("behind"), (receipt.get("answered_by") or {}).get("files"), *([look.get("files"), look.get("behind")] if look.get("shown") else [])]
     files, read, earlier = {f for names in named for f in names or ()}, set(), False
@@ -209,5 +211,7 @@ def without_hidden(kernel: Any, turns: Sequence[Mapping[str, Any]], view: Any, t
     if tell:
         out = _with_shown(kernel, out, view)
     what = "An earlier answer is" if left_out == 1 else f"{left_out} earlier answers are"
-    line = f"{what} left out for the model: a file that stood behind is hidden from models now.{unsure}" if left_out else ""
+    of_outputs = kernel.printed.hidden([f for f in hidden if f.startswith(PREFIX)]).values()
+    because = sorted({f for f in hidden if not f.startswith(PREFIX)}.union(*of_outputs))
+    line = f"{what} left out for the model: {_named(because)} {'is' if len(because) == 1 else 'are'} hidden from models now.{unsure}" if left_out else ""
     return out, behind - hidden, " ".join(filter(None, [line, cut_line]))

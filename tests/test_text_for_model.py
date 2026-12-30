@@ -115,6 +115,7 @@ adapters.py:_parse_cgroup_memory_file
 adapters.py:_read_host_meminfo
 hidden_output.py:HiddenOutput.note
 hidden_output.py:files_shown
+printed_lines.py:_text_of
 hidden_output.py:in_last_commit
 hidden_output.py:OpenFiles._find
 server.py:StudioRequestHandler._handle_terminals

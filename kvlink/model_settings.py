@@ -49,6 +49,13 @@ def sampling_for(model: str, task: str = THINKING, own: Optional[Callable[[str],
     return {**maker, **(own(str(model or "")) if own else {})}
 
 
+def leaves_out_earlier_thinking(model: str) -> bool:
+    """Whether the maker wants the thinking before the last question left out: Qwen 3 and Qwen 3.5, "No Thinking Content in History"
+    (huggingface.co/Qwen/Qwen3.5-35B-A3B and Qwen/Qwen3-32B, read on 2026-12-30). Their template does that by itself where the thinking stands in its
+    field. Qwen 3.8 and Qwen 4 want all of it (their cards, "Disable Preserved Thinking" and "Thinking Control")."""
+    return bool(re.search(r"qwen[-_ ]?3(?:[._]5)?(?![\d._])", str(model or ""), re.IGNORECASE))
+
+
 def least_thinking(model: str) -> dict[str, Any]:
     """What a request says so that this model thinks as little as it can, for a small question of KVDeck's own."""
     if re.search(r"muse[-_ ]?glimmer", str(model or ""), re.IGNORECASE):

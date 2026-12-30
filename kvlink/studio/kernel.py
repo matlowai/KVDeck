@@ -120,9 +120,11 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
-from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, by_hand, cut_answers, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, part_ids, renames, second_reader, second_try, stopping, told_of_undo, undo_marks
+from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, by_hand, cut_answers, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, part_ids, renames, second_reader, second_try, stopping, thoughts, told_of_undo, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
 from kvlink.studio.read_ahead import ReadAhead
+from kvlink.studio.thought_sums import Sums
+from kvlink.studio.printed_lines import IN_RECEIPT, PREFIX as PRINTED, PrintedLines
 from kvlink.studio.on_card import OnCard
 from kvlink.studio.on_save import NoRoom, NotNow, OnSave
 from kvlink.studio.agent_runs import AgentRuns, Run
@@ -722,6 +724,8 @@ class StudioKernel:
         self._asked = asked.Asked()  # the questions that are being asked at this moment
         self._used: dict[str, int] = {}  # brick -> a number that grows: loaded, edited, named in a question, read by the agent
         self._needed_now: dict[Any, set[str]] = {}  # question being asked -> bricks that must not leave meanwhile
+        self._thinking_of: dict[str, tuple[thoughts.Room, int]] = {}  # conversation -> which of its thinking has room, and of how many answers the person was told that it has none
+        self.agent_thinking_told: dict[str, int] = {}  # conversation -> of how many answers the coding agent said that their thinking has no room
         self._left_out_of: dict[str, tuple[frozenset[tuple[str, str]], too_long.LeftOut]] = {}  # conversation -> what was loaded at its last question, and what stayed out of it
         self._too_much: dict[Any, set[str]] = {}  # question being asked -> bricks that it needs and that do not fit; they do not come back for it
         self._room_moves = 0  # grows when files leave a full card or come back
@@ -740,6 +744,7 @@ class StudioKernel:
         self._files_were: dict[str, tuple[tuple[int, int], int]] = {}  # file -> its number when all files were listed last, and when that was
         self._not_found: set[str] = set()  # names in the rules that fit no file, looked for once under another name
         self._cuts_seen: tuple[int, set[str]] = (self._cuts.version, set(self._cuts.ids()))
+        self._lists_from_before = True  # lists of names that were saved with the fronts: something may have been cut while this Studio was closed
         self._cuts_held: dict[str, tuple[int, int, int]] = {}  # brick -> version of the list and text (hash, length) that fit
         self.cut_followed: dict[str, tuple[dict[str, Any], ...]] = {}  # files that were edited where something is cut out
         self.cut_waiting: dict[str, dict[str, Any]] = {}  # files that are not loaded because a cut does not fit, and why
@@ -778,6 +783,8 @@ class StudioKernel:
         self._compile_again: Optional[str] = None  # the brick that gets a new front in the next sync
         self.before_storing: Optional[Callable[[str], None]] = None  # hears of each file that the model server reads before it answers
         self.read_ahead = ReadAhead(self)
+        self.thought_sums = Sums(self)
+        self.printed = PrintedLines(self)
         self.idle_work = idle_work.IdleWork()  # what was stored again while nobody asked, and whether there was room for it
         self._repairs: dict[str, list[float]] = {}  # brick id -> when it was compiled again, by the running clock
         self._asked_in_a_row = 0  # questions since the last repair, while files wait for one
@@ -2706,6 +2713,7 @@ class StudioKernel:
         `timeout_s`: the longest time for it. None: what the person has set, and as shipped that is no limit.
         `only_tools`: no other one runs, whatever the model calls. `project_notes`: what the project says to agents, for the model (`agent_policy.ProjectNotes`)."""
         self.read_ahead.stop()
+        self.thought_sums.question()
         self._locks_go_along()
         eff_mode = (
             validate_context_mode(context_mode)
@@ -2766,6 +2774,9 @@ class StudioKernel:
         )
         runner = make_runner()
         prior_turns, runner.behind, left_out_line = old_answers.without_hidden(self, old_answers.with_files(self, prior_turns), self.model_view(tid))
+        prior_turns = thoughts.with_thinking(
+            self, prior_turns, self.model_view(tid), thoughts.for_model(self, self.adapter, runner.thinker, as_text=eff_mode == "kv_os") if runner.names_its_window else None,
+            lambda: cut_answers.typed_in([*prior_turns, {"user": message}]))
         self._rests_on_now[tid] = runner.behind
         runner.toolbox.run = self.agent_runs.begin(str(tid or ""))
         runner.toolbox.run.gate = gate
@@ -2849,6 +2860,7 @@ class StudioKernel:
             cached_toks = final_receipt.get("cached_tokens")
             if cached_toks is None and round_receipts:
                 cached_toks = aggregate_cached_tokens(round_receipts)
+            behind = self.printed.for_answer(runner.behind, runner.toolbox.printed)
             turn_rec = {
                 "id": turn_id,
                 "user": str(message or ""),
@@ -2911,13 +2923,22 @@ class StudioKernel:
                     "offloads": final_receipt.get("offloads", 0),
                     "shadow_ledger": final_receipt.get("shadow_ledger"),
                     "tool_events": final_receipt.get("tool_events", []),
-                    "behind": sorted(runner.behind),
+                    "behind": sorted(behind),
+                    **({thoughts.NOTE: note} if (note := final_receipt.get(thoughts.NOTE)) and note["steps"] else {}),
+                    **({"thinking_back": final_receipt["thinking_back"]} if final_receipt.get("thinking_back") else {}),
+                    **({IN_RECEIPT: marks} if (marks := self.printed.for_receipt(runner.toolbox.printed, behind)) else {}),
                     **({"messages": final_receipt["messages"]} if final_receipt.get("messages") else {}),
                     **({"repeated": final_receipt["repeated"]} if final_receipt.get("repeated") else {}),
                     **({"second_try": final_receipt["second_try"]} if final_receipt.get("second_try") else {}),
                 },
             }
-            self._know_again(runner.behind)
+            self._know_again(behind)
+            if (note := turn_rec["receipt"].get(thoughts.NOTE)) and runner.toolbox.let_read:
+                note[thoughts.LET_READ] = sorted(runner.toolbox.let_read)
+            if final_receipt.get("aborted"):
+                self.thought_sums.stopped(str(tid))
+            else:
+                self.thought_sums.of_answer(turn_rec, str(tid), thinking_txt, sorted(behind), lambda: cut_answers.typed_in([*prior_turns, turn_rec]))
             with self._lock:
                 if tid in self.threads:
                     self.threads[tid]["turns"].append(turn_rec)
@@ -2963,6 +2984,7 @@ class StudioKernel:
             self.emit("state_sync", {"reason": "coding_agent_turn_done", "thread_id": tid, "context_mode": eff_mode}, session_id=session_id)
             if broken is not None:
                 raise broken
+            self.thought_sums.answered()
             if eff_mode == "kv_os":
                 self.read_ahead.answered(make_runner)
             if self._to_store:  # the run was the row of changes, and it is over: nothing to wait for, and the next question finds the files stored
@@ -4396,7 +4418,9 @@ class StudioKernel:
         """Update Layer 1 Guardrails and immediately purge newly denied rows from SQLite catalog & Vault."""
         was = old_answers.hidden_by_name(self.guardrails.get_policy())
         updated = self.guardrails.update_policy(new_policy, headers=headers, actor=actor)
-        old_answers.person_showed(self, was - old_answers.hidden_by_name(updated))
+        now = old_answers.hidden_by_name(updated)
+        old_answers.person_showed(self, was - now)
+        self.printed.look_at_once(now - was)
         self.undo_kept.keep(look=True)
         self.record.look()
         notice = ""
@@ -5561,7 +5585,7 @@ class StudioKernel:
     def _know_again(self, files: Iterable[str]) -> None:
         """An answer or the result of a tool rests on these. The graph finds them again when another program gives them other names,
         so that they count as hidden when the person hides them under those."""
-        new = [rel for rel in files if not self.graph.has_file(rel)]
+        new = [rel for rel in files if not rel.startswith(PRINTED) and not self.graph.has_file(rel)]
         with self.graph.many_files() if new else contextlib.nullcontext():
             for rel in new:
                 with contextlib.suppress(OSError, AccessDeniedByGuardrail):
@@ -5784,8 +5808,12 @@ class StudioKernel:
                 now = self._cuts.ids()
                 self._cuts_seen = version, set(now)
                 if new := {path for i, path in now.items() if i not in known[1]}:  # another Studio on this folder has cut
-                    self._clear_after_cut(new)
+                    self._clear_after_cut(new, lists=self._names_what_is_cut(new))
             paths, damaged = self._cuts.paths(), self._cuts.damage is not None
+            if self._lists_from_before:
+                self._lists_from_before = False
+                for i in self._renew_lists(self._names_what_is_cut(paths)) if paths else ():
+                    self._parked.pop(i, None)
             for b in list(self.active_bricks) if paths or damaged or any(b.get("excised_ranges") for b in self.active_bricks) else ():
                 bid, text = str(b.get("id")), str(b.get("content") or "")
                 if self._cuts_held.get(bid) == (version, hash(text), len(text)):
@@ -5855,10 +5883,35 @@ class StudioKernel:
             out.append(b)
         return out
 
-    def _clear_after_cut(self, names: set[str], gone_names: Iterable[str] = ()) -> None:
+    def _names_what_is_cut(self, paths: Iterable[str]) -> Callable[[str], bool]:
+        """For cuts that were not made here: whether a list of names shows a function or class of one of these files that no model may read there now."""
+        may: dict[str, set[str]] = {}
+        for path in paths:
+            try:
+                may[f"## {shown_name(path)}"] = set(self._names_defined(path, self._cuts.apply(path, self._whole_text(path)).text))
+            except Exception:  # not there, or a cut that does not fit: nothing of it is read
+                may[f"## {shown_name(path)}"] = set()
+
+        def shows(text: str) -> bool:
+            lines = text.split("\n")
+            return any(a in may and b.startswith("  ") and not may[a].issuperset(b.strip().split(", ")) for a, b in zip(lines, lines[1:]))
+
+        return shows
+
+    def _renew_lists(self, shows: Callable[[str], bool]) -> set[str]:
+        """The list of names is made again if `shows` says yes of it, and pieces that have read an earlier one of which it does go as well: the list
+        is made anew when the deck was empty. Returns the bricks that this has hit."""
+        now = next((str(b.get("content") or "") for b in self.active_bricks if b.get("id") == bf.MAP_ID), "")
+        if not any(map(shows, (now, *self._immutable_t0_by_view.values()))):
+            return set(self._fronts.forget_lists(shows))
+        self._immutable_t0_by_view.clear()
+        self.active_bricks = [b for b in self.active_bricks if b.get("id") != bf.MAP_ID]
+        return {*self._fronts.forget(bf.MAP_ID), bf.MAP_ID}
+
+    def _clear_after_cut(self, names: set[str], gone_names: Iterable[str] = (), lists: Optional[Callable[[str], bool]] = None) -> None:
         """What Studio keeps of these files elsewhere goes: fronts, second versions, taken-out bricks, parts in the graph.
 
-        `gone_names` are names of functions and classes that were cut out. A map that shows one of them is made again.
+        `gone_names` are names of functions and classes that were cut out, `lists` says the same of a list of names (see `_renew_lists`).
         """
         with self._lock:
             mine = [b for b in (*self.active_bricks, *self.vault_bricks.values()) if names & set(self._cut_names(b))]
@@ -5869,15 +5922,9 @@ class StudioKernel:
             hit = set(self._fronts.forget("", sorted(names | files)))
             for i in ids:
                 hit |= set(self._fronts.forget(i))
-            old_map = next((str(b.get("content") or "") for b in self.active_bricks if b.get("id") == bf.MAP_ID), "")
             gone = set(gone_names)
-            shows = lambda text: not gone.isdisjoint(re.findall(r"\w+", text))  # noqa: E731
-            if shows("\n".join([old_map, *self._immutable_t0_by_view.values()])):
-                self._immutable_t0_by_view.clear()
-                self.active_bricks = [b for b in self.active_bricks if b.get("id") != bf.MAP_ID]
-                hit |= set(self._fronts.forget(bf.MAP_ID)) | {bf.MAP_ID}
-            elif gone:  # the list is made anew when the deck was empty, and files that were loaded before that have read an earlier one
-                hit |= set(self._fronts.forget_lists(shows))
+            if lists or gone:
+                hit |= self._renew_lists(lists or (lambda text: not gone.isdisjoint(re.findall(r"\w+", text))))
             for i in (ids | hit):
                 self._parked.pop(i, None)
                 self._cuts_held.pop(i, None)
@@ -6059,9 +6106,9 @@ class StudioKernel:
             self._cuts_made = True
             self._save_persisted_snapshots()
         self._cuts_seen = self._cuts.version, set(self._cuts.ids())
-        before = set(self._anchor_symbols(name, whole).splitlines()[1:])
+        before = set(self._names_defined(name, whole))
         try:
-            after = set(self._anchor_symbols(name, self._cuts.apply(name, whole).text).splitlines()[1:])
+            after = set(self._names_defined(name, self._cuts.apply(name, whole).text))
         except cuts.CutUnclear:
             after = set()
         self._clear_after_cut({name}, before - after)
@@ -6331,8 +6378,10 @@ class StudioKernel:
         `moved`: files that the model has read and then itself deleted, moved or given another chapter. Nobody hid those.
         """
         names = {str(f) for f in files} | self.files_joined(view, joined)
+        outputs = {f for f in names if f.startswith(PRINTED)}  # of commands: whose text is in them is looked up (`printed_lines`)
+        names, hidden = names - outputs, self.printed.hidden(outputs) if outputs else {}
         with self.guardrails.one_look():
-            return sorted(f for f in names if not self.is_path_visible_in_view(f, view, any_chapter=f in moved) and not self._agent_hid(f))
+            return sorted(hidden) + sorted(f for f in names if not self.is_path_visible_in_view(f, view, any_chapter=f in moved) and not self._agent_hid(f))
 
     def files_joined(self, view: CallerView, joined: Collection[str]) -> set[str]:
         """The files in these bricks and in their fronts."""
@@ -6425,12 +6474,15 @@ class StudioKernel:
         return {**mount_info, **{k: said[k] for k in ("checkpoint_id", "total_tokens", "total_pages")}, "brick_meta": stay, "helios_brick_ids": ids}
 
     def _if_it_fits(
-        self, stream: Iterator[dict[str, Any]], left_out: too_long.LeftOut, composed: Mapping[str, Any], question: str, found: str,
+        self, stream: Iterator[dict[str, Any]], left_out: too_long.LeftOut, composed: Mapping[str, Any], question: str, found: str, without: Callable[[], bool] = bool,
     ) -> Optional[Iterator[dict[str, Any]]]:
-        """The stream once its first event is here. None: the server takes no question this long. Then some files stay out; ask again."""
+        """The stream once its first event is here. None: the server takes no question this long. Then some files stay out; ask again.
+        `without`: leaves out what goes before any file does, and says whether there was anything."""
         try:
             first = next(stream, None)
         except too_long.TooLongError as exc:
+            if without():
+                return None
             bricks = self._may_be_left_out(composed["bricks"])
             if left_out.leave(exc, bricks, lambda b: len(_format_brick_body(b))):
                 return None
@@ -6448,13 +6500,18 @@ class StudioKernel:
 
     def _opened(
         self, stream: Iterator[dict[str, Any]], *, last: bool, tries: int, turn: full_card.Turn, key: Any = None,
-        without: Callable[[], bool] = bool,
+        without: Callable[[], bool] = bool, shorter: Callable[[], bool] = bool,
     ) -> Optional[Iterator[dict[str, Any]]]:
         """The stream once its first event is here. None: there was no room, or a brick has just left the card; ask again.
         `key`: the question, as in `room_for_question`. `without`: leaves out of the next try what was only an extra in this one, and says
-        whether there was anything (`asked_file.Along.refused`). That goes before any file does, and that try is one more than the others."""
+        whether there was anything (`asked_file.Along.refused`). That goes before any file does, and that try is one more than the others.
+        `shorter`: the same for what the model thought, if the request is longer than the model takes at all, not only for a full card."""
         try:
             begun = full_card.until_it_speaks(stream, lambda: self._asked.runs(key))
+        except too_long.TooLongError:
+            if without() or shorter():
+                return None
+            raise
         except ServerBusyError:
             if without():
                 return None
@@ -8246,12 +8303,16 @@ class StudioKernel:
         return self._stable_calibration_primer(eff_view)  # what a brick without a map is compiled behind anyway
 
     @staticmethod
-    def _anchor_symbols(path: str, source: str) -> str:
+    def _names_defined(path: str, source: str) -> list[str]:
         # Both the indexer and its 512-token padding can copy arbitrary source lines.
         # Project to identifiers first, also for sibling files and non-Python sources.
         classes, funcs, _ = parse_file_ast(source, file_id=path)
         names = [entry[0].partition("(")[0].strip() for entry in (*classes, *funcs)]
-        return "\n".join([shown_name(path)] + [name for name in names if name.isidentifier()][:24])
+        return [name for name in names if name.isidentifier()]
+
+    @classmethod
+    def _anchor_symbols(cls, path: str, source: str) -> str:
+        return "\n".join([shown_name(path), *cls._names_defined(path, source)[:24]])
 
     def _t0_view_key(self, eff_view: CallerView) -> tuple[Any, ...]:
         return (
@@ -15341,6 +15402,8 @@ class StudioKernel:
                 raise KeyError(f"Unknown thread: {tid}")
             gone = self.threads.pop(tid)
             self._left_out_of.pop(tid, None)
+            self._thinking_of.pop(tid, None)
+            self.agent_thinking_told.pop(tid, None)
             self._fronts.forget_thread(tid)
             if not self.threads:
                 fallback = self.create_thread(title="Main Workbench", select=True, project_id=self.active_lens_id)
@@ -15878,10 +15941,15 @@ class StudioKernel:
         return tl
 
     @staticmethod
+    def _window(adapter: Any, health: Mapping[str, Any]) -> int:
+        """Tokens that the model takes at once. 0: the server does not say it."""
+        ask = getattr(adapter, "_resolve_max_model_len", None)
+        return int(health.get("max_model_len") or (ask() if callable(ask) else 0) or 0)
+
+    @staticmethod
     def _most_to_send(adapter: Any, health: Mapping[str, Any]) -> int:
         """Tokens of a request that leave room for the answer. 0 if the server does not say how much its model takes."""
-        ask = getattr(adapter, "_resolve_max_model_len", None)
-        window = int(health.get("max_model_len") or (ask() if callable(ask) else 0) or 0)
+        window = StudioKernel._window(adapter, health)
         return max(window - MIN_THINKING_MAX_TOKENS - 2_048, window // 4) if window else 0
 
     def _fit_for_helper(self, docs: Sequence[dict[str, Any]], health: Mapping[str, Any], least: int) -> None:
@@ -16673,6 +16741,7 @@ class StudioKernel:
         text_line: str = "",
         left_out: Collection[Mapping[str, Any]] = (),
         along: Optional[asked_file.Along] = None,
+        thinks: Optional[thoughts.Along] = None,
     ) -> dict[str, Any]:
         """Compose view-filtered bricks, Brick-0 anchor, binder, inline micro-bricks, and prompt tail.
 
@@ -16682,7 +16751,7 @@ class StudioKernel:
         P0.1: When `context_mode="legacy"` (or `"legacy_linear"`), composes a genuine append-only
         linear conversation message array with zero `.kvb` brick wrapping or turn paging.
         `text_line` stands in front of the files that go as text. `left_out`: loaded bricks that have no room in this question.
-        `along`: which joined files stand once more, as text, right before the question.
+        `along`: which joined files stand once more, as text, right before the question. `thinks`: the thinking of the earlier answers goes along.
         """
         tid = thread_id or self.active_thread_id
         eff_view = self._effective_chat_view(tid, view=view)
@@ -16717,6 +16786,9 @@ class StudioKernel:
                 messages.append({"role": "system", "content": "\n\n".join(sys_chunks)})
             messages.extend(conversation.as_messages(linear_turns))
             cur_user = f"{message}{tool_transcript}"
+            if thinks is not None:
+                linear_turns = thinks.turns(self, linear_turns, eff_view, [cur_user, *sys_chunks])
+                messages = [*messages[:bool(sys_chunks)], *conversation.as_messages(linear_turns)]
             messages.append({"role": "user", "content": cur_user})
             return {
                 "view": eff_view,
@@ -16729,7 +16801,7 @@ class StudioKernel:
                 "messages": messages,
                 "behind": behind,
                 "left_out_line": left_out_line,
-                "talk": sum(len(str(m["content"])) for m in messages[bool(sys_chunks):-1]),
+                "talk": sum(len(str(m["content"])) + len(m.get(thoughts.FIELD) or "") for m in messages[bool(sys_chunks):-1]),
             }
 
         eff_auto_page = self.auto_page_turns if auto_page_turns is None else bool(auto_page_turns)
@@ -16765,6 +16837,8 @@ class StudioKernel:
         inline_section = ("\n### S2 INLINE MICRO-BRICKS\n" + (f"{text_line}\n\n" if text_line else "") + "\n\n".join(inline_blocks) + "\n") if inline_blocks else ""
         tomb_section = ("\n### SUPERSEDED TOOL TOMBSTONES\n" + "\n".join(tombstones) + "\n") if tombstones else ""
 
+        if thinks is not None:
+            active_turns = thinks.turns(self, active_turns, eff_view, [message, tool_transcript, binder, inline_section, self._build_tools_prompt_block() if enable_tools else ""])
         hist_section = f"\n### ACTIVE CONVERSATION TAIL (Non-Paged Turns)\n{conversation.in_words(active_turns)}\n" if active_turns else ""
         tools_section = self._build_tools_prompt_block() if enable_tools else ""
 
@@ -16980,6 +17054,7 @@ class StudioKernel:
             # it would store the files that the search is just loading, and the question the same files a second time beside it.
             self._asking.add(gen_id)
         self.read_ahead.stop()
+        self.thought_sums.question()
         try:
             if use_native_kv and answerer is None and not (is_ephemeral or as_it_is) and (found := self._search_for(cleaned_msg, tid, chat_view, health)):
                 yield ("files_found", found)
@@ -17017,6 +17092,10 @@ class StudioKernel:
         left_out = too_long.LeftOut(lambda bricks: self._least_for_question(bricks, cleaned_msg, named, found_files, chat_view))
         if use_native_kv and answerer is None:
             self._same_left_out(tid, left_out, cleaned_msg, named, chat_view)
+        thinks_back = thoughts.chosen(self) != thoughts.OFF and thoughts.goes_back(active_adapter, model_id)
+        thinking_room, thinking_told = ("", 0) if is_ephemeral else self._thinking_of.get(tid, ("", 0))
+        thinks = thoughts.Along(thoughts.for_model(self, active_adapter, model_id, as_text=use_native_kv) if thinks_back else None, thinking_room or thoughts.Room(), self._window(active_adapter, health) if thinks_back else None)
+        thought_note: dict[str, Any] = {"model": model_id, thoughts.PLACE: thoughts.place(active_adapter), "began": round(time.time(), 3), "steps": []}
         second_note: dict[str, Any] = {}  # filled when the second reader is wanted
         repeated = ""  # what the person was told when thinking was ended because it repeated itself
         last_round_mount_info: dict[str, Any] = {
@@ -17069,15 +17148,15 @@ class StudioKernel:
                 )
                 told: list[tuple[str, dict[str, Any]]] = []  # in its turn: said when the server has begun
                 early: list[tuple[str, dict[str, Any]]] = []  # else as soon as the question is put together
-                left_out_before = left_out.times + asker.along.left_out  # asking again without some files is no attempt that failed
+                left_out_before = left_out.times + asker.along.left_out + thinks.refused_times  # asking again without some files is no attempt that failed
                 for attempt in itertools.count():
-                    if attempt - left_out.times - asker.along.left_out + left_out_before >= MOST_ATTEMPTS + turn.held:  # one more for a question that has its turn
+                    if attempt - left_out.times - asker.along.left_out - thinks.refused_times + left_out_before >= MOST_ATTEMPTS + turn.held:  # one more for a question that has its turn
                         self.perf.abort_stream(stream_req_id)
                         raise RuntimeError(
                             "Nothing was sent: files whose text is in this question were hidden from models, forgotten or cut meanwhile. Ask again."
                         )
-                    before = self.texts_so_far()
-                    now = kept_texts.Now(self, typed=lambda: cut_answers.typed_in([*((self.threads.get(tid) or {}).get("turns") or ()), {"user": cleaned_msg}]))
+                    before, asked_at = self.texts_so_far(), time.time()
+                    now = kept_texts.Now(self, chat_view, old_answers.hidden_now, typed=lambda: cut_answers.typed_in([*((self.threads.get(tid) or {}).get("turns") or ()), {"user": cleaned_msg}]))
                     given = tool_transcript.now(now)  # what the tools gave, without what was cut out since
                     looked: dict[Any, Any] = {}  # each file is looked at once while this attempt is put together (`_looking`)
                     said = (health.get("gpu_metrics") or {}) if use_native_kv and round_idx == attempt == 0 else None
@@ -17151,6 +17230,7 @@ class StudioKernel:
                     }))
 
                     gpu_ids = {m["id"] for m in mount_info.get("brick_meta") or []} if use_native_kv else set()
+                    thinks.files = int(mount_info["total_tokens"] or 0)
                     with self._chat_scope(tid, is_ephemeral), self._looking(looked):
                         composed = self.compose_chat_context(
                             cleaned_msg,
@@ -17166,6 +17246,7 @@ class StudioKernel:
                             text_line=after_edit.SOME_LINE if asker.some and use_native_kv else "",
                             left_out=left_out.bricks.values(),
                             along=asker.along if use_native_kv else None,
+                            thinks=thinks,
                             **so_far,
                         ) if answerer is None else cloud_chat.compose(
                             self, cleaned_msg, answerer, thread_id=tid, view=chat_view, named=named, enable_tools=enable_tools,
@@ -17178,6 +17259,10 @@ class StudioKernel:
                     if (line := composed["left_out_line"]) != self._told_left_out.get(tid, ""):
                         self._told_left_out[tid] = line
                         say += [("card_full", {"text": line})] * bool(line)
+                    say += [("card_full", {"text": line}) for line in thinks.lines()]
+                    if thinks.gone != thinking_told:
+                        say += [("card_full", {"text": thoughts.told(thinks.gone)})] * (thinks.gone > thinking_told)
+                        thinking_told = thinks.gone
                     if new := {f for f, ids in now.met.items() if ids - cut_told}:
                         cut_told.update(*now.met.values())
                         say.append(("card_full", {"text": kept_texts.told(new)}))
@@ -17191,7 +17276,7 @@ class StudioKernel:
                     content_acc = []
                     call_filter = self._reader_for_calls(("once_more" if own_form else "ask") if enable_tools else "")  # also without tools: a model may call all the same, and nobody wants to read that
                     native_calls: list[dict[str, Any]] = []
-                    think_from = len(think_acc)
+                    think_from, round_repeated = len(think_acc), False
                     stream_req_id = f"{turn_id}_r{round_idx}"
                     stream_label = cleaned_msg[:48] or turn_id
                     t_stream_start = time.perf_counter()
@@ -17248,10 +17333,10 @@ class StudioKernel:
                             # nothing was hidden, forgotten or cut while the question was put together, which can take minutes
                             stream = self.send_to_model(active_adapter, chat_view, files, gpu_ids, since=before, **stream_kwargs)
                             if stream_kwargs.get("brick_ids"):
-                                tries = attempt + 1 - left_out.times - asker.along.left_out + left_out_before
-                                stream = self._opened(reader.watch(stream), last=tries >= MOST_ATTEMPTS, tries=tries, turn=turn, key=gen_id, without=asker.along.refused)
+                                tries = attempt + 1 - left_out.times - asker.along.left_out - thinks.refused_times + left_out_before
+                                stream = self._opened(reader.watch(stream), last=tries >= MOST_ATTEMPTS, tries=tries, turn=turn, key=gen_id, without=lambda: asker.along.refused() or thinks.refused(), shorter=lambda: thinks.refused(tool_transcript))
                             else:
-                                stream = self._if_it_fits(stream, left_out, composed, cleaned_msg, given)
+                                stream = self._if_it_fits(stream, left_out, composed, cleaned_msg, given, lambda: thinks.refused(tool_transcript))
                             if stream is not None:
                                 break
                 asker.along.went()
@@ -17332,7 +17417,7 @@ class StudioKernel:
                             out_loop.update(recorded)
                             yield ("loop_telemetry", out_loop)
                         elif etype == "repeated":
-                            repeated = ev["text"]
+                            repeated, round_repeated = ev["text"], True
                             yield ("repeated", {"text": repeated})
                         elif etype == "think":
                             stream_tok_chunks += 1
@@ -17343,7 +17428,7 @@ class StudioKernel:
                             yield ("think", {"delta": ev["delta"], "tokens": ev["tokens"]})
                         elif etype == "second_reader":
                             think_acc, think_from = [ev["thinking"]], 0  # what is kept belongs to the answer that is shown
-                            repeated = ""
+                            repeated, round_repeated = "", False
                         elif etype == "content":
                             stream_tok_chunks += 1
                             delta_txt = str(ev.get("delta") or "")
@@ -17408,7 +17493,9 @@ class StudioKernel:
                 if stopping.stopped() and not stream_finished:
                     cancelled, broke = True, None
 
+                round_thought, in_thinking = "".join(think_acc[think_from:]), None
                 if cancelled:
+                    thought_note["steps"] += filter(None, [thoughts.step(round_thought, round_idx + 1, sum(map(len, think_acc[:think_from])), stopped=True)])
                     self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_chat_sid, "status": "cancelled"}, session_id=session_id)
                     if live_out_sid:
                         self.emit("timeline_span_end", {"thread_id": tid, "span_id": live_out_sid, "status": "cancelled"}, session_id=session_id)
@@ -17483,6 +17570,7 @@ class StudioKernel:
                     unread, empty = list(call_filter.errors), not "".join([*content_acc, tail]).strip()
                     if empty and not calls and not unread and written_calls.holds_a_call("".join(think_acc[think_from:])):
                         unread = [written_calls.IN_THINKING]
+                        in_thinking = max(0, written_calls.without_code(round_thought).find("<tool_call"))
                     own, asked_before = {written_calls.OWN_FORM, written_calls.MADE_UP} & set(unread), own_form
                     own_form = bool(own) or own_form
                     if enable_tools and not calls and not unread and not only_said and written_calls.only_said("".join([*content_acc, tail]), cleaned_msg):
@@ -17501,6 +17589,10 @@ class StudioKernel:
                         content_acc.append(tail)
                         yield ("content", {"delta": tail})
 
+                if thought := thoughts.step(round_thought, round_idx + 1, sum(map(len, think_acc[:think_from])), repeated=round_repeated, cut=bool(round_stats.get("cutoff")), call_at=in_thinking, stopped=broke is not None):
+                    thought_note["steps"].append(thought)
+                    if thinks_back and (ask_again or calls and not last_round):
+                        tool_transcript += thoughts.before_a_call(thoughts.text_of(thought, "".join(think_acc)), rests_on, now.cuts, asked_at)
                 full_content = "".join(content_acc)
                 if full_content.strip():
                     shown_rounds.append(full_content)
@@ -17659,7 +17751,17 @@ class StudioKernel:
                     elif most_rounds is not None and round_idx + 2 >= most_rounds:
                         why_last = last_step.ROUNDS
                     elif most := self._most_to_send(active_adapter, health):
-                        sends = est_msg_prompt_tokens + int(mount_info.get("total_tokens") or 0) + estimate_tokens(json.dumps([t["result"] for t in new], default=str)) + fetched.tokens_of(new)
+                        sends = est_msg_prompt_tokens + int(mount_info.get("total_tokens") or 0) + estimate_tokens(json.dumps([t["result"] for t in new], default=str)) + fetched.tokens_of(new) + (
+                            estimate_tokens(round_thought) if thinks_back else 0)
+                        if sends > most * 3 // 4 and (freed := tool_transcript.thinking_leaves()):
+                            sends -= freed // 4
+                            yield ("card_full", {"text": thoughts.told_all()})
+                        if (over := sends - most * 3 // 4) > 0 and thinks_back:  # of a long one the end stays: at most a quarter of the room, three letters for a token
+                            if freed := tool_transcript.last_thought_shorter(3 * min(most // 4, (last := estimate_tokens(tool_transcript.last_thought())) - over)):
+                                yield ("card_full", {"text": thoughts.told_end()})
+                            elif last >= over and (freed := tool_transcript.thinking_leaves(all_of_it=True)):  # it alone is what is too much
+                                yield ("card_full", {"text": thoughts.told_none()})
+                            sends -= freed // 4
                         if sends > most * 3 // 4:  # a quarter is for what this round and the next one bring
                             why_last = last_step.ROOM
                             if sends > most and not use_native_kv:
@@ -17809,6 +17911,8 @@ class StudioKernel:
             "round_receipts": list(chat_round_timings),
             "tool_calls": tool_calls_log,
             "behind": sorted(rests_on),
+            **({thoughts.NOTE: thought_note} if thought_note["steps"] else {}),
+            **({"thinking_back": {"tokens": thinks.tokens, "answers": thinks.answers, "without": thinks.gone}} if thinks.tokens or thinks.gone else {}),
             "ttl_evicted": expired_t3,
             "config_receipt": config_receipt,
             "ephemeral": is_ephemeral,
@@ -17825,6 +17929,8 @@ class StudioKernel:
             **({"without": without} if without else {}),
             **({"repeated": repeated} if repeated else {}),
         }
+        if not is_ephemeral:
+            self._thinking_of[tid] = thinks.room, thinking_told
         thinking_txt = "".join(think_acc)
         world_inputs = self._capture_world_inputs_snapshot(w0_before=w0_before, context_mode=eff_mode)
         with self._lock:
@@ -17852,6 +17958,8 @@ class StudioKernel:
             "ts": round(time.time(), 3),
         }
         if not is_ephemeral:
+            if not cancelled:
+                self.thought_sums.of_answer(turn_record, tid, thinking_txt, sorted(rests_on), lambda: cut_answers.typed_in([*((self.threads.get(tid) or {}).get("turns") or ()), turn_record]))
             with self._lock:
                 if tid not in self.threads:
                     raise RuntimeError(DELETED_MEANWHILE)
@@ -17873,6 +17981,7 @@ class StudioKernel:
             turn_record["frame_summary"]["git_tree_oid"] = tm_res.get("git_tree_oid")
             self.cut_answers.compare([(str(turn_record["assistant"]), cut_answers.typed_in((self.threads.get(tid) or {}).get("turns") or ()))])
             self.record.ends(noted, turn_record, tools=tool_calls_log, room=int(health.get("max_model_len") or 0))
+            self.thought_sums.answered()
         self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "chat_turn_done", "ephemeral": is_ephemeral}, session_id=session_id)
         if cancelled:
             self.emit("state_sync", {"reason": "answer_stopped", "thread_id": tid}, session_id=session_id)
@@ -19856,6 +19965,11 @@ class StudioKernel:
             d.setdefault("residency", default_residency)
             return d
 
+        if is_agent:  # before the lock is taken: after a change of the rules this looks into the hidden files, and that can take seconds
+            with self._lock:
+                raw_threads = copy.deepcopy(list(self.threads.values()))
+            for thr in raw_threads:
+                thr["turns"] = old_answers.without_hidden(self, thr.get("turns") or [], eff_view, tell=False)[0]
         with self._lock:
             filtered_active = self.filter_bricks_for_view(self.active_bricks, eff_view, include_auto_t0=True)
             filtered_vault = self.filter_bricks_for_view(list(self.vault_bricks.values()), eff_view, include_auto_t0=False)
@@ -19883,7 +19997,11 @@ class StudioKernel:
             undo_pub = [] if is_agent else [{k: v for k, v in e.items() if k != "revert"} for e in self.undo_stack[-20:]]
             webmcp_pub = list(self.webmcp_tools.values())
 
-            raw_threads = copy.deepcopy(list(self.threads.values()))
+            if not is_agent:
+                raw_threads = copy.deepcopy(list(self.threads.values()))
+            for turn in (t for thr in raw_threads for t in thr.get("turns") or ()):
+                if isinstance(turn.get("receipt"), dict):
+                    turn["receipt"].pop(IN_RECEIPT, None)  # nobody reads these, and they can be long
             if is_agent:
                 threads_pub = []
                 for thr in raw_threads:
@@ -19895,7 +20013,7 @@ class StudioKernel:
                         thr["w0_snapshot"] = self.working_memory.for_model(thr["w0_snapshot"])
                     thr["turns"] = [  # an answer that is left out leaves nothing of its making either
                         {k: v for k, v in t.items() if k in ("id", "user", "assistant", "ts")} if t.get("assistant") == old_answers.WITHHELD or t.get("left_out") or t.get("has_cut") else t
-                        for t in old_answers.without_hidden(self, thr.get("turns") or [], eff_view, tell=False)[0]
+                        for t in thr["turns"]
                     ]
                     for turn in thr["turns"]:
                         rcpt = turn.get("receipt")
@@ -19903,6 +20021,7 @@ class StudioKernel:
                             rcpt["mounted_bricks"] = [bid for bid in rcpt["mounted_bricks"] if bid in vis_ids]
                         if isinstance(rcpt, dict):
                             rcpt.pop("second_look", None)
+                            rcpt.pop(thoughts.NOTE, None)  # other agents get no thinking, so no sum-up of it either
                             rcpt.pop("without", None)
                             rcpt.pop("behind", None)
                             if (rcpt.get("stopped") or {}).get("ended"):  # the commands of an answer that broke off: words of a file can stand in them
@@ -20642,6 +20761,7 @@ class StudioKernel:
         """Evict mounted KV bricks (best-effort) and release Studio resources cleanly on shutdown."""
         self.terminals.close_all()
         self.read_ahead.stop()
+        self.thought_sums.close()
         if self.auto_persist:
             known_folder.claim(self.workspace_root, self.state_dir)  # as it is now
         self.elsewhere.close()

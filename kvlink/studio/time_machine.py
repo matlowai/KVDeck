@@ -1811,6 +1811,12 @@ class StudioTimeMachineDB:
                 "receipt": _json_loads(row["receipt_json"], {}),
             }
 
+    def thinking_of(self, frame_ids: Collection[str]) -> dict[str, str]:
+        """What the model thought for these answers, whole."""
+        with self._lock:
+            found = (self._conn.execute("SELECT frame_id, thinking_text FROM turn_frames WHERE frame_id = ?", (str(i),)).fetchone() for i in frame_ids)
+            return {str(r[0]): str(r[1] or "") for r in found if r is not None}
+
     def set_answer(self, frame_id: str, assistant_text: str, receipt: Mapping[str, Any]) -> None:
         """Another version of an answer is the one that counts now (see `second_look`)."""
         with self._writes():

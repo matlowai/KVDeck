@@ -9,7 +9,7 @@ import { button, make, sureButton } from "/kept_by_undo.js";
 
 export const TAKE_OUT = "The model no longer has it. The file stays on the disk, and you can load it again quickly.";
 export const FORGET =
-  "For good: its text goes from the model's memory, the model server, what is stored behind it, Undo and the texts that Undo kept under its name, and notes about it go from all conversations. They are found by the name of the file and by its words, so a note about something else can go too. None of this can be taken back. The file itself stays on the disk. The conversation stays too, and its record on this computer, with what the model read, printed or noted. Answers that quote the file go to the model again with your next questions; a new conversation begins without them.";
+  "For good: its text goes from the model's memory, the model server, what is stored behind it, Undo and the texts that Undo kept under its name, and notes about it go from all conversations. They are found by the name of the file and by its words, so a note about something else can go too. None of this can be taken back. The file itself stays on the disk. The conversation stays too, and its record on this computer, with what the model read, printed or noted. Answers that quote the file go to the model again with your next questions, but not what it thought with the file in front of it; a new conversation begins without them.";
 
 /** For the person, from the server's answer. Another KVDeck that still has the text is told of by a notice of its own. */
 export function saidOf(res) {

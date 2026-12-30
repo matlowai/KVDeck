@@ -24,7 +24,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterable, Optional
+from typing import Any, Callable, Collection, Iterable, Optional, Sequence
 
 from kvlink import git_safe
 from kvlink.known_folder import KnownFolder
@@ -405,6 +405,18 @@ class TalkPlace(KnownFolder):
         said, self.said = self.said, []
         return said
 
+    @staticmethod
+    def _on_the_disk(to: Path, names: Sequence[Path]) -> None:
+        """The copies and their names are written out before anything goes. Only these: `os.sync` waits for every disk of the computer, for minutes if
+        something large goes to a slow USB drive just then (seen on December 30, 2026)."""
+        for path in [*(to / n for n in names), *sorted({f for n in names for f in (to / n).parents if f.is_relative_to(to.parent)})]:
+            with contextlib.suppress(OSError):  # not copied, or a system that opens no folders
+                fd = os.open(path, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+
     def move(self, open_now: Optional[Path] = None) -> str:
         """Copy, compare, and only when all copies are written take the old ones out of the project."""
         if self.given or self.in_project:
@@ -432,7 +444,7 @@ class TalkPlace(KnownFolder):
                     (to / name).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(self.project / name, part := to / f"{name}.part")
                     os.replace(part, to / name)
-        getattr(os, "sync", lambda: None)()  # the copies and their names are on the disk before anything goes
+        self._on_the_disk(to, names)
         # Of a core first what makes it one, last what tells `_old` that it is ours: broken off here, the next `move` goes on.
         for name in sorted(names, key=lambda n: (n.name in (*NOTES, "folder.json")) - (n.name in ("manifest.json", "basis.json"))):
             path = self.project / name

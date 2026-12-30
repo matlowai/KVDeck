@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterator, Optional, TextIO
 
 from kvlink.shown_name import plain_text, shown_name
-from kvlink.studio import load_here, talks, told_of_undo
+from kvlink.studio import load_here, talks, thought_sums, thoughts, told_of_undo
 from kvlink.studio.adapters import AUTO_COMPOSE_MODE, COMPOSE_MODES, split_model_spec
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.loading import Loader
@@ -52,6 +52,7 @@ COMMANDS = (
     ("/forget FILE", "take a loaded file out for good, with all that was stored behind it"),
     ("/model [NUMBER or NAME]", "show the models that can answer, or change to one"),
     ("/think", "show or hide what the model thinks"),
+    ("/thinking [full|what_matters|off]", "what the model gets back of its own earlier thinking: all, only what matters, or nothing"),
     ("/status", "show which model answers, how full its room is, and how commands run"),
     ("/settings [NAME on|off]", "show or change a setting; /settings commands ask|auto: whether the agent asks before each command"),
     ("/check", "run the checks of this project (.kvstudio/class.json). /canary checks the model server"),
@@ -71,7 +72,7 @@ NOT_NEEDED = {  # commands of the older window for which there is nothing to con
     "mcp": f"The agent of this window does not call the tools of MCP servers. Those that are set on the page are for the page's chat. The older agent calls them: start {SWITCH}=old kvdeck chat",
     "reload": "There is nothing to load again here: AGENTS.md, CLAUDE.md, skills and commands of your own are read anew with each question.",
 }
-CAME_LATER = frozenset("tree fork rewind notes yoink back status check canary".split()) | NOT_NEEDED.keys()  # a command of the person with such a name was there first
+CAME_LATER = frozenset("tree fork rewind notes yoink back status check canary thinking".split()) | NOT_NEEDED.keys()  # a command of the person with such a name was there first
 
 
 LAST = 60  # letters of the last question in the first screen, so that it stays one line
@@ -661,7 +662,33 @@ class StudioWindow(StudioAgent):
             if said[1:]:
                 self.kernel.update_studio_config({"agent_commands": said[1]})
             return self._commands()
-        return by_command(self.kernel.guardrails.switches, arg) + ("" if said else f"\n{self._commands()} Change it with /settings commands ask|auto.")
+        if said[:1] == ["thinking"]:
+            return self._do_thinking(" ".join(said[1:]))
+        more = "" if said else f"\n{self._commands()} Change it with /settings commands ask|auto.\n{self._do_thinking('')}"
+        return by_command(self.kernel.guardrails.switches, arg) + more
+
+    def _do_thinking(self, arg: str) -> str:
+        """The setting "What the model gets back of its own thinking" of the page."""
+        word = {"all": thoughts.FULL, "important": thoughts.MATTERS, "matters": thoughts.MATTERS, "none": thoughts.OFF}.get(arg.lower(), arg.lower().replace(" ", "_"))
+        if word and word not in (thoughts.FULL, thoughts.MATTERS, thoughts.OFF):
+            raise ValueError("Say /thinking full, /thinking what_matters or /thinking off. Nothing was changed.")
+        if word:
+            self.kernel.update_studio_config({thoughts.SETTING: word})
+        now = thoughts.chosen(self.kernel)
+        said = {
+            thoughts.FULL: "all that the model thought in earlier steps and answers goes back to it. When room gets short, the oldest leaves first.",
+            thoughts.MATTERS: "of longer thinking a sum-up goes back to the model, made beside the work. Until it is there the whole thinking goes along.",
+            thoughts.OFF: "nothing that the model thought before goes back to it.",
+        }[now]
+        adapter, there = self.kernel.adapter, ""
+        if now != thoughts.OFF and not thoughts.goes_back(adapter, self._model()):
+            there = " The server that answers now does not take it, so nothing goes back."
+        elif now != thoughts.OFF:
+            if now == thoughts.MATTERS and not thought_sums.can_be_made(adapter):
+                there = " With the server that answers now no sum-up is made, because it keeps only one text at a time: the whole thinking goes along."
+            if not self.kernel._window(adapter, adapter.health() or {}):
+                there += " It does not say how much its model takes, so only the thinking of the running answer goes back."
+        return f"thinking: {now}. From the next question on {said}{there} Change it with /thinking full|what_matters|off. /think only shows or hides it here."
 
     def _commands(self) -> str:
         """The setting "Commands of the coding agent" of the page."""

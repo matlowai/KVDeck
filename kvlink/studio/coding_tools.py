@@ -36,7 +36,7 @@ from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 from kvlink import project_python, whose_code
 from kvlink.paths import without_dot_slash
 from kvlink.shown_name import name_meant, names_meant, shown_name
-from kvlink.studio import agent_shell, kept_texts, take_back
+from kvlink.studio import agent_shell, kept_texts, printed_lines, take_back
 from kvlink.studio.terminals import CommandOver
 from kvlink.studio.terminals import possible as terminals_possible
 from kvlink.studio.agent_runs import NOT_LOOKED_AT, OUTPUT, Run, Texts, whole
@@ -350,6 +350,8 @@ class CodingToolbox:
         self.mutated_paths_since_last_test: set[str] = set()
         self.read_files: set[str] = set()  # whose text the model got from a tool; it is sent again with every request
         self.last_sources: list[kept_texts.Source] = []  # of what the last call has given
+        self.let_read: set[str] = set()  # hidden files whose text a yes of the person has given to this run
+        self.printed: set[str] = set()  # the outputs of its commands (`printed_lines`)
         self._typed: set[str] = set()  # files that lines typed into a terminal have named
         self._shown_by_command: set[str] = set()  # files whose text the last command has printed for the model
         self.moved_files: set[str] = set()  # those of them that the agent itself then deleted, moved or gave another chapter
@@ -839,11 +841,12 @@ class CodingToolbox:
         if str(name or "").strip() == "terminal":
             args = agent_shell.as_meant(args)
         before, cuts = {f: self._state_of(f) for f in self.read_files}, kept_texts.known(self.kernel)
-        result = self._execute(name, args)
         tname = str(name or "").strip()
+        rules = self.kernel.printed.rules() if tname in ("run_command", "terminal") else ""
+        result = self._execute(name, args)
         read_now = self.kernel.in_the_project(files_read_by(tname, dict(args or {}), result)) | self._shown_by_command
         self._shown_by_command = set()
-        self.last_sources = self.sources_of(tname, args, result, read_now, cuts)
+        self.last_sources = self.sources_of(tname, args, result, read_now, cuts, rules)
         self.read_files |= read_now
         if self.run is not None:
             self.run.read |= read_now
@@ -854,8 +857,8 @@ class CodingToolbox:
             self.moved_files |= {f for f in changed if not self.kernel.model_may_see(f, view)}
         return result
 
-    def sources_of(self, tool: str, args: Mapping[str, Any], result: Mapping[str, Any], read: Collection[str], cuts: frozenset[str]) -> list[kept_texts.Source]:
-        """What a call and its result rest on. `read`: the files whose text it gave, `cuts`: those that were known before it. A file that was hidden
+    def sources_of(self, tool: str, args: Mapping[str, Any], result: Mapping[str, Any], read: Collection[str], cuts: frozenset[str], rules: str = "") -> list[kept_texts.Source]:
+        """What a call and its result rest on. `read`: the files whose text it gave, `cuts`, `rules`: those that were known before it. A file that was hidden
         then does not count as one that is hidden later: the person has said yes to it, or nothing of it is there."""
         runs, files = self.kernel.agent_runs, set(read)
         if tool == "terminal":  # what it shows can come from any line typed there before
@@ -865,7 +868,14 @@ class CodingToolbox:
             files |= runs.named(str(args.get("command") or "")) | runs.named_in_output(str(args.get("command") or ""), str(result.get("for_model") or ""))
         files |= set(result.get("named") or ()) if tool == take_back.TOOL else set()
         files, view = frozenset(self.kernel.in_the_project(kept_texts.files_of(args, result, files))), self._view()
-        return [kept_texts.Source(files, cuts), kept_texts.Source(frozenset(f for f in files if f in read or self.kernel.model_may_see(f, view)), None)]
+        seen = frozenset(f for f in files if f in read or self.kernel.model_may_see(f, view))
+        if tool in ("run_command", "terminal") and not result.get("denied"):
+            printed = str(result.get("for_model") or result.get("raw_text") or "")
+            self.let_read |= {f for f in files - seen if printed_lines.stands_in(self.workspace_root / f, printed.partition("\n")[2])}  # `ls -l .env` names it and shows nothing of it
+            if output := self.kernel.printed.note(printed, rules, self.let_read):
+                self.printed.add(output)
+                seen |= {output}
+        return [kept_texts.Source(files, cuts), kept_texts.Source(seen, None)]
 
     def _execute(self, name: str, args: Mapping[str, Any]) -> dict[str, Any]:
         tname = str(name or "").strip()
@@ -1642,11 +1652,13 @@ class CodingToolbox:
         shown = holds(printed, f"{stdout_txt}\n{stderr_txt}") if checked else []
         if shown and self.command_chars == COMMAND_MAX_CHARS and (less := ends_without(*whole, holds)) is not None:
             (stdout_txt, stderr_txt), shown = map(clean, less), []
+        through = shown if checked else self.kernel.agent_runs.shows_hidden(printed, hidden, self._texts, self.run, cmd_str, hides_keys)
         if shown:
             if not (set(shown) <= set(self.may_show) if self.may_show is not None else self._request_approval(OUTPUT, {"command": cmd_str, "holds text of": shown})):
                 if self.may_show is not None:
                     self.held_back[cmd_str] = shown
-                stdout_txt, stderr_txt = LEFT_OUT, ""
+                stdout_txt, stderr_txt, through = LEFT_OUT, "", []
+        self.let_read |= {*(allowed or ()), *through}
         self._shown_by_command = self.kernel.agent_runs.files_shown(cmd_str, f"{ends(stdout_txt)}\n{ends(stderr_txt)}", set(after_snap))
         if callable(self.on_command_chunk):  # only now: what is left out for the model is no preview either
             for stream_name, text in (("stdout", stdout_txt), ("stderr", stderr_txt)):

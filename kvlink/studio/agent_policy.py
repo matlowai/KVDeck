@@ -67,7 +67,7 @@ from kvlink.studio.coding_tools import (
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.cuts import MARKS as CUT_MARKS
 from kvlink.studio import second_try as second
-from kvlink.studio import asked_tests, at_once, fetched, kept_texts, mailbox, old_answers, last_step, round_notes, stashes, stopping, too_long
+from kvlink.studio import asked_tests, at_once, fetched, kept_texts, mailbox, old_answers, last_step, round_notes, stashes, stopping, thought_sums, thoughts, too_long
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.studio.hidden_output import CutMeanwhile, HiddenMeanwhile
 from kvlink.studio.part_ids import mark_of
@@ -481,6 +481,25 @@ class ProjectNotes:
         return True
 
 
+def _thinking(text: str) -> dict[str, str]:
+    """For a message of the model: what it thought before it."""
+    return {thoughts.FIELD: text} if text and text.strip() else {}
+
+
+def _thinking_tokens(message: Mapping[str, Any]) -> int:
+    return estimate_tokens(message[thoughts.FIELD]) if message.get(thoughts.FIELD) else 0
+
+
+def _message_tokens(message: Mapping[str, Any]) -> int:
+    called = [c.get("function") or {} for c in message.get("tool_calls") or () if isinstance(c, Mapping)]
+    return estimate_tokens(str(message.get("content") or "")) + _thinking_tokens(message) + 6 + sum(estimate_tokens(f"{f.get('name')}{f.get('arguments')}") + 8 for f in called)
+
+
+def _thought(policy: Any, thinking: str) -> str:
+    """The thinking of the last answer, with what stood in its request."""
+    return thoughts.kept(thinking, policy.had, policy.now.cuts if policy.now is not None else (), policy.asked_at, getattr(policy, "_steps_said", 0)) if thinking.strip() else ""
+
+
 class LegacyLinearPolicy:
     """Genuine Pi-style append-only linear history with byte-stable prefix (honest control arm)."""
 
@@ -508,6 +527,8 @@ class LegacyLinearPolicy:
         self.look: Optional[Callable[[], kept_texts.Now]] = None  # what has become of the files behind the messages
         self.now: Optional[kept_texts.Now] = None  # the last look
         self.had: Collection[str] = ()  # the files whose text was in the last request
+        self.asked_at = 0.0  # when that was put together
+        self.thinking_told: list[str] = []  # for the person: what the model thought and does not get back any more
         self.notes = ProjectNotes("")
 
     @property
@@ -523,7 +544,7 @@ class LegacyLinearPolicy:
             if u:
                 self.messages.append({"role": "user", "content": u})
             if a:
-                self.messages.append({"role": "assistant", "content": old_answers.kept(a, turn)})
+                self.messages.append({"role": "assistant", "content": old_answers.kept(a, turn), **_thinking(turn.get("thought"))})
         self.messages.append({"role": "user", "content": user_prompt})
         self._stays = [self.messages[-1]]
         self._before = [str(turn.get("user") or "") for turn in prior_turns]
@@ -537,9 +558,10 @@ class LegacyLinearPolicy:
         self.messages.append({"role": "user", "content": words})
         self._stays.append(self.messages[-1])
 
-    def record_assistant_reply(self, reply: str) -> None:
-        if reply:
-            self.messages.append({"role": "assistant", "content": kept_texts.written(reply, self.had, "reply", self.now)})
+    def record_assistant_reply(self, reply: str, thinking: str = "") -> None:
+        thought = _thinking(_thought(self, thinking))
+        if reply or thought:
+            self.messages.append({"role": "assistant", "content": kept_texts.written(reply, self.had, "reply", self.now), **thought})
 
     def record_tool_outcome(self, call: Mapping[str, Any], result: Mapping[str, Any], *, sources: Sequence[kept_texts.Source] = ()) -> None:
         tname = str(call.get("name") or "")
@@ -571,15 +593,15 @@ class LegacyLinearPolicy:
         })
 
     def current_prompt_tokens(self) -> int:
-        return sum(estimate_tokens(m.get("content", "")) + 6 for m in self.messages)
+        return sum(estimate_tokens(m.get("content", "")) + _thinking_tokens(m) + 6 for m in self.messages)
 
     def compose(self) -> ComposedRequest:
-        self.now = self.look() if self.look is not None else None
+        self.now, self.asked_at = self.look() if self.look is not None else None, time.time()
         if self.now is not None and self.notes.again(self.now):
             self.messages[0] = {"role": "system", "content": self._system}
         messages = [dict(m) for m in self.messages] if self.now is None else self.now.messages(self.messages)
         self.had = self.now.along() if self.now is not None else ()
-        ptok = sum(estimate_tokens(m.get("content", "")) + 6 for m in messages)
+        ptok = sum(estimate_tokens(m.get("content", "")) + _thinking_tokens(m) + 6 for m in messages)
         # Honest prefix cache accounting: if previous messages prefix stayed byte-identical, only delta is uncached!
         prev_prefix_str = "\n".join(m["content"] for m in messages[:-1])
         cur_hash = str(hash(prev_prefix_str))
@@ -600,8 +622,22 @@ class LegacyLinearPolicy:
             tail_only=False,
         )
 
+    def thinks_less(self) -> bool:
+        """The server has refused the request for its length (`thoughts.less`). False: there is no thinking that could leave."""
+        if told := thoughts.less(self.messages):
+            self.thinking_told.append(told)
+            self._last_prompt_tokens = 0
+        return bool(told)
+
     def relieve(self) -> dict[str, Any]:
-        """Legacy overflow relief: lossy summarizing compaction of oldest middle turns (breaks prefix cache!)."""
+        """Legacy overflow relief: lossy summarizing compaction of oldest middle turns (breaks prefix cache!). What the model thought leaves before that."""
+        if having := [m for m in self.messages[:-3] if m.get("reasoning_content")]:
+            freed = sum(map(_thinking_tokens, having))
+            for m in having:
+                del m["reasoning_content"]
+            self._last_prompt_tokens = 0
+            self.thinking_told.append(thoughts.told_all())
+            return {"action": "thinking_left", "freed_tokens": freed}
         if len(self.messages) <= 4:
             return {"action": "none", "compacted_messages": 0}
         sys_msg = self.messages[0]
@@ -762,6 +798,14 @@ class KVOSPolicy:
         self.had: frozenset[str] = frozenset()  # the files whose text was in the last request. What the model writes then rests on them
         self._opening_had: frozenset[str] = frozenset()  # those in the opening message
         self._in_front_changed = False  # the system text or the opening was written again without something
+        self.asked_at = 0.0  # when the last request was put together
+        self.thinking_told: list[str] = []  # for the person: what the model thought and does not get back any more
+        self.sums: Any = None  # `thought_sums.Sums`, if longer thinking is summed up beside the work
+        self._no_thinking_of = 0  # earlier answers whose thinking has no room
+        self.thinker = ""  # the model that thinks in this run
+        self._to_sum: list[tuple[int, dict[str, Any]]] = []  # (step, its message) whose thinking is not long enough together yet
+        self._summed: list[tuple[thought_sums.Group, list[dict[str, Any]]]] = []  # asked for, and still whole in these messages
+        self._steps_said = 0  # answers of the model in this run, with and without tools
         self._thought_of: set[str] = set()  # cuts and hidden files after which the thinking from before them was forgotten
         self._orders_behind: Optional[bool] = None  # does the opening message hold the orders, because files are stored in front of it
         # Rust-inspired ownership state:
@@ -846,6 +890,7 @@ class KVOSPolicy:
         self.round_trace = []
         self.session_tail = []
         self._folded_step_notes = []
+        self._steps_said, self._to_sum, self._summed = 0, [], []
         self._tail_call_seq = 0
         self._opening_user_text = None
         self._mut_borrows = []
@@ -865,6 +910,9 @@ class KVOSPolicy:
                 if turns and left < 0:
                     break
                 turns.insert(0, turn)
+        turns, gone = thoughts.Room().fits(turns, TARGET_TAIL_TOKENS if self.room is None else self.room.talk(self.room.files) // 8)  # beside them
+        self._no_thinking_of = gone  # of so many earlier answers
+        self.thinking_told = [thoughts.told(gone)] if gone > self._told_before() else []
         self._capsules = 0
         for idx_t, turn in enumerate(turns, start=1):
             if turn.get("paged_out"):
@@ -875,6 +923,9 @@ class KVOSPolicy:
                 goal = f"[Prior Turn Capsule #{idx_t}]\nGoal: {u}\nOutcome: "
                 self.round_trace.append(old_answers.kept(f"{goal}{a}", turn, goal) if a else f"{goal}{a}")
                 self._capsules += 1
+                if turn.get("thought"):  # as text: the steps are gone, and answers of the model without a call among its messages make it stop early
+                    self.round_trace.append(kept_texts.like(turn["thought"], f"[What you thought during #{idx_t}, before that outcome. The person may not have read it]\n{turn['thought']}"))
+                    self._capsules += 1
 
     def render_safe_t0_manifest(
         self,
@@ -928,7 +979,7 @@ class KVOSPolicy:
     def _estimate_session_tail_tokens(self) -> int:
         tok = 0
         for m in self.session_tail:
-            tok += estimate_tokens(str(m.get("content") or "")) + 6
+            tok += estimate_tokens(str(m.get("content") or "")) + _thinking_tokens(m) + 6
             for tc in m.get("tool_calls") or []:
                 fn = tc.get("function") if isinstance(tc, Mapping) else {}
                 tok += estimate_tokens(str(fn.get("name") or "")) + estimate_tokens(str(fn.get("arguments") or "")) + 8
@@ -971,7 +1022,7 @@ class KVOSPolicy:
         if self._fold_by_room:  # as many of the last steps as half the room of the talk holds, at least the last one
             target_tail_tokens, size, steps = self.room.after_fold(self._loaded_tokens()), 0, 0
             for m in reversed(self.session_tail):
-                size += sure(estimate_tokens(str(m.get("content") or "") + json.dumps(m.get("tool_calls") or "")))
+                size += sure(estimate_tokens(str(m.get("content") or "") + str(m.get(thoughts.FIELD) or "") + json.dumps(m.get("tool_calls") or "")))
                 if size > target_tail_tokens:
                     break
                 steps += bool(m.get("tool_calls"))
@@ -1072,6 +1123,8 @@ class KVOSPolicy:
                     # `role="assistant"` turns (models imitate repeated assistant prose and exit early!).
                     # Store in user-side `_folded_step_notes` and delete the old span cleanly from `session_tail`.
                     self._folded_step_notes.append(kept_texts.made_of(bullet[:420], self.session_tail[idx:end_idx], "steps", "- ", dict.fromkeys(changed)))
+                    if str(asst_m.get(thoughts.FIELD) or "").startswith(thoughts.SUM_UP):  # it is short, and it is what matters of the step
+                        self._folded_step_notes.append(asst_m[thoughts.FIELD])
                     if len(self._folded_step_notes) > 48 and self.room is None:
                         self._folded_step_notes = self._folded_step_notes[-48:]
                     idx = end_idx
@@ -1093,14 +1146,66 @@ class KVOSPolicy:
         if cleaned:
             self.round_trace.append(kept_texts.written(f"Assistant: {cleaned[:600]}", self.had, now=self.now))
 
-    def record_assistant_turn(self, reply: str, calls: Sequence[Mapping[str, Any]], reader: Optional[written_calls.WrittenCalls] = None) -> list[str]:
-        """Record a structured multi-turn assistant message with native `tool_calls` in `session_tail`. `reader`: has read this reply."""
+    def thinks_less(self) -> bool:
+        """The server has refused a request with stored files for its length, although there should be room (`thoughts.less`). False: there is no thinking that could leave."""
+        if told := thoughts.less(self.session_tail):
+            self.thinking_told.append(told)
+        return bool(told)
+
+    def _told_before(self) -> int:
+        """Of how many earlier answers the person was told in this conversation that their thinking has no room. From now on it is what is so now."""
+        told = getattr(self.kernel, "agent_thinking_told", None)
+        if told is None:
+            return 0
+        before, told[self.thread_id] = told.get(self.thread_id, 0), self._no_thinking_of
+        return before
+
+    def thinking_leaves(self) -> bool:
+        """There is no room for the next request. What the model thought goes before anything else of the talk, the oldest first, until the talk is as short
+        as folding would make it (`_compact_older_tail_turns`): so it does not happen again at the next step. Its last thinking stays. False: there is none."""
+        room, freed = self.room, self.put_sums(anyway=True) if self.sums is not None else 0
+        most = TARGET_TAIL_TOKENS if room is None else room.after_fold(self._loaded_tokens())
+        earlier = [i for i, t in enumerate(self.round_trace[:self._capsules]) if getattr(t, "kind", "") == "thought"]
+        if earlier:
+            freed += sum(estimate_tokens(self.round_trace[i]) for i in earlier)
+            self.round_trace = [t for i, t in enumerate(self.round_trace) if i not in earlier]
+            self._capsules -= len(earlier)
+            self._opening_user_text = None
+            self._no_thinking_of += len(earlier)
+            if self._no_thinking_of > self._told_before():
+                self.thinking_told.append(thoughts.told(self._no_thinking_of))
+        having = sorted([m for m in self.session_tail if m.get(thoughts.FIELD)][:-1], key=lambda m: m[thoughts.FIELD].startswith(thoughts.SUM_UP))  # sum-ups last
+        gone: list[int] = []
+        left = self._estimate_session_tail_tokens()
+        for m in having:
+            if left <= most:
+                break
+            left, freed = left - _thinking_tokens(m), freed + _thinking_tokens(m)
+            gone.append(thoughts.step_of(m.pop(thoughts.FIELD)))
+        if gone:
+            self.thinking_told.append(thoughts.told_steps(min(gone), max(gone)))
+        if left > most and (last := next((m for m in reversed(self.session_tail) if m.get(thoughts.FIELD)), None)) is not None:
+            # one long thought: its end stays, and the talk stays whole. At least a quarter of what the talk may have, else the talk itself is what is long
+            tokens = _thinking_tokens(last)
+            if end := thoughts.shorter(last[thoughts.FIELD], 3 * max(most - (left - tokens), most // 4)):
+                last[thoughts.FIELD] = end
+                freed += tokens - _thinking_tokens(last)
+                self.thinking_told.append(thoughts.told_end())
+        # one that had neither words nor a call has nothing left in it
+        self.session_tail = [m for m in self.session_tail if m.get("role") != "assistant" or m.get("content") or m.get("tool_calls") or m.get(thoughts.FIELD)]
+        return freed > 0
+
+    def record_assistant_turn(self, reply: str, calls: Sequence[Mapping[str, Any]], reader: Optional[written_calls.WrittenCalls] = None, thinking: str = "") -> list[str]:
+        """Record a structured multi-turn assistant message with native `tool_calls` in `session_tail`. `reader`: has read this reply.
+        `thinking`: what the model gets back of what it thought for it (`thoughts.step`)."""
         cleaned = (reader or written_calls.WrittenCalls()).words_of(reply)
         if cleaned:
             self.round_trace.append(kept_texts.written(f"Assistant: {cleaned[:600]}", self.had, now=self.now))
         if not self._freeze_h_bus_mid_turn:
             self._compact_older_tail_write_args(force=False)
         call_ids: list[str] = []
+        self._steps_said += 1
+        thought = _thinking(_thought(self, thinking))
         if calls:
             tcs_payload: list[dict[str, Any]] = []
             for c in calls:
@@ -1119,11 +1224,38 @@ class KVOSPolicy:
             self.session_tail.append({
                 "role": "assistant",
                 "content": kept_texts.written(cleaned if self.room is not None else cleaned[:600], self.had, now=self.now),
+                **thought,
                 "tool_calls": tcs_payload,
             })
-        elif cleaned:
-            self.session_tail.append({"role": "assistant", "content": kept_texts.written(cleaned if self.room is not None else cleaned[:1200], self.had, now=self.now)})
+        elif cleaned or thought:
+            self.session_tail.append({"role": "assistant", "content": kept_texts.written(cleaned if self.room is not None else cleaned[:1200], self.had, now=self.now), **thought})
+        if thought and self.sums is not None:
+            self._to_sum.append((self._steps_said, self.session_tail[-1]))
+            for group in thought_sums.groups([(n, m[thoughts.FIELD]) for n, m in self._to_sum if thoughts.FIELD in m]):
+                self._summed.append((group, [m for n, m in self._to_sum if group.first <= n <= group.last]))
+                self._to_sum = [(n, m) for n, m in self._to_sum if n > group.last]
+                self.sums.ask(group, self.thread_id, self.thinker, self._typed)
         return call_ids
+
+    def put_sums(self, anyway: bool = False) -> int:
+        """Sum-ups that have come take the place of the thinking they stand for. All behind that place is read anew by the server, so only from there on
+        where at least as much leaves as stands behind it. The newest stays whole until there is newer: the model is just carrying out what it thought
+        there, and needs the details. `anyway`: the talk is written anew in any case, and room is short. Returns the tokens that left."""
+        here = {id(m): i for i, m in enumerate(self.session_tail)}
+        there = [(g, ms, text) for g, ms in (self._summed if anyway else self._summed[:-1]) if all(id(m) in here and thoughts.FIELD in m for m in ms) and (text := self.sums.got(g))]
+        saves = [sum(map(_thinking_tokens, ms)) - estimate_tokens(text) for _, ms, text in there]
+        for i, (_, ms, _) in enumerate(there):
+            behind = sum(map(_message_tokens, self.session_tail[here[id(ms[0])] :])) - sum(saves[i:])
+            if not anyway and sum(saves[i:]) < behind:
+                continue
+            for group, some, text in there[i:]:
+                for m in some:
+                    del m[thoughts.FIELD]
+                some[0][thoughts.FIELD] = thought_sums.headed(group, text)
+            done = {id(g) for g, _, _ in there[i:]}
+            self._summed = [x for x in self._summed if id(x[0]) not in done]
+            return sum(saves[i:])
+        return 0
 
     def record_cutoff_recovery(self, round_idx: int, think_tokens: int) -> None:
         msg = (
@@ -1801,7 +1933,7 @@ class KVOSPolicy:
         """The next request, made of the files that a model may see in this conversation. `stored`: they are joined already, as this `sync_kv` said."""
         view = self.kernel.model_view(self.thread_id)
         for _ in range(3):
-            self.now = self._look(view)
+            self.now, self.asked_at = self._look(view), time.time()
             if self.notes.again(self.now):
                 self._put_notes_behind()
                 self._opening_user_text, self._in_front_changed = None, True  # it can hold the notes too
@@ -2119,7 +2251,7 @@ class KVOSPolicy:
 
         # In front of the task too. Behind it the goal of the last request was the last thing that the model read: after a stop and "call it X instead" it now and then
         # went on with the old goal. It stood there from a time when each step wrote this message anew; now the steps stand behind it as messages.
-        earlier_block = "### PRIOR CONTEXT\n" + "\n".join(map(self.now, self.round_trace[:self._capsules])) if self._capsules else ""
+        earlier_block = "### PRIOR CONTEXT\n" + "\n".join(filter(None, map(self.now, self.round_trace[:self._capsules]))) if self._capsules else ""
 
         kept_at: list[int] = []
         if not self.session_tail:
@@ -2177,7 +2309,7 @@ class KVOSPolicy:
             if self._folded_step_notes:
                 opening_msg = (
                     f"{opening_msg}\n\n### EARLIER COMPLETED STEPS (FOLDED)\n"
-                    + "\n".join(map(self.now, self._folded_step_notes[-24 if self.room is None else -self.room.talk(0) // 1_000:]))
+                    + "\n".join(filter(None, map(self.now, self._folded_step_notes[-24 if self.room is None else -self.room.talk(0) // 1_000:])))
                 )
             messages = [
                 {"role": "system", "content": self._sys_prompt},
@@ -2190,7 +2322,7 @@ class KVOSPolicy:
         counted_msgs = messages[1:] if will_tail_only else messages
         tail_tokens = 0
         for m in counted_msgs:
-            tail_tokens += estimate_tokens(str(m.get("content") or "")) + 6
+            tail_tokens += estimate_tokens(str(m.get("content") or "")) + _thinking_tokens(m) + 6
             for tc in m.get("tool_calls") or []:
                 fn = tc.get("function") if isinstance(tc, Mapping) else {}
                 tail_tokens += estimate_tokens(str(fn.get("name") or "")) + estimate_tokens(str(fn.get("arguments") or "")) + 8
@@ -2306,6 +2438,10 @@ class KVOSPolicy:
             room = dataclasses.replace(self.room, prompt=max(1, self.room.prompt - less), files=max(0, self.room.files - less))
         self.room, self.n_ctx, self._fold_by_room = room, min(self.n_ctx, room.context), self.compact_scope == "prompt"
         self.output_floor = min(self.output_floor, room.answer)
+        if self.thinking_leaves():
+            self._opening_user_text = None
+            if self._size_now() < before:
+                return True
         for _ in self.make_room():
             pass
         if self.session_tail:
@@ -2315,12 +2451,13 @@ class KVOSPolicy:
 
     def what_fills(self, exc: too_long.TooLongError) -> dict[str, int]:
         """The parts of a request that does not fit, in letters."""
-        sent = {too_long.TALK: sum(len(str(m.get("content") or "")) for m in self.session_tail), too_long.QUESTION: len(self.user_request)}
+        sent = {too_long.TALK: sum(len(str(m.get("content") or "")) + len(m.get(thoughts.FIELD) or "") for m in self.session_tail), too_long.QUESTION: len(self.user_request)}
         return {**sent, too_long.OWN: exc.letters - sum(sent.values())}
 
     def _size_now(self) -> int:
         """Letters of what could leave."""
-        return sum(len(str(b.get("content") or "")) for b in self._loaded_bricks()) + sum(len(str(m.get("content") or "")) for m in self.session_tail)
+        return sum(len(str(b.get("content") or "")) for b in self._loaded_bricks()) + sum(len(str(m.get("content") or "")) + len(m.get(thoughts.FIELD) or "") for m in self.session_tail) + sum(
+            len(t) for t in self.round_trace[:self._capsules] if getattr(t, "kind", "") == "thought")
 
     def _that_fit(self, in_use: set[str]) -> set[str]:
         """Without the files that were put aside and for which the context has no room, also when files that this run does not need go."""
@@ -2712,6 +2849,10 @@ class CodingAgentRunner:
             except Exception:
                 pass
         self.model_id = str(resolved_mid or "default")
+        with contextlib.suppress(Exception):  # some servers take any name: only this says who answers there now
+            said = said or kernel.adapter.health()
+        self.thinker = str(model_id or (said or {}).get("model_id") or self.model_id)
+        self.names_its_window = bool(context_of_server(kernel.adapter, said or {}))  # else thinking of earlier requests does not go along (`thoughts.Along`)
         self.dpo_scale = dpo_scale
         self.loop_detector_profile = loop_detector_profile
         self.loop_breaker_mode = loop_breaker_mode
@@ -2924,6 +3065,7 @@ class CodingAgentRunner:
         return {
             "ok": False, "broke_off": words, "final_text": "\n\n".join(filter(None, [*(so_far.get("answered") or ()), said, end])),
             "tool_events": list(so_far.get("tool_events") or ()), "thinking_text": "".join(so_far.get("thinking") or ()), "rounds": len(rounds),
+            **({thoughts.NOTE: so_far[thoughts.NOTE]} if so_far.get(thoughts.NOTE) else {}),
             "round_timings": rounds, "round_receipts": rounds, "messages": list(so_far.get("messages") or ()), "total_gen": sum(gen), "max_gen": max(gen, default=0),
             "mean_gen": round(sum(gen) / max(1, len(gen)), 1), "completion_tokens": sum(gen), "context_mode": self.mode, "max_tokens_floor": self.max_tokens,
             "n_ctx": self.n_ctx, "wall_s": round(time.perf_counter() - so_far["began"], 3) if "began" in so_far else 0.0,
@@ -3016,6 +3158,11 @@ class CodingAgentRunner:
                             extra += (some := without())
                             return some
 
+                        def think_less() -> bool:
+                            nonlocal extra
+                            extra += (some := self.policy.thinks_less())
+                            return some
+
                         left = None if box.turn_deadline is None else lambda: box.turn_deadline - time.perf_counter()  # noqa: E731
                         with at_once.ask(
                             self.kernel.adapter, kwargs, may_wait=not turn.held, seconds_left=left, meanwhile=lambda: self.kernel._needs_nothing(self.policy),
@@ -3026,7 +3173,7 @@ class CodingAgentRunner:
                                 if "timeout_s" in kwargs:
                                     kwargs = {**kwargs, "timeout_s": may_be_silent()}
                                     stream = send()
-                            opened = self.kernel._opened(reader.watch(stream), last=tries >= 3, tries=tries, turn=turn, key=self.policy, without=leave_out)
+                            opened = self.kernel._opened(reader.watch(stream), last=tries >= 3, tries=tries, turn=turn, key=self.policy, without=leave_out, shorter=think_less)
                         if opened is not None:
                             stream = opened
                             if isinstance(self.policy, KVOSPolicy):
@@ -3040,9 +3187,9 @@ class CodingAgentRunner:
                             begun = [] if first is None else [first]
                             break
                         except too_long.TooLongError as exc:
-                            if not isinstance(self.policy, KVOSPolicy) or expired():
+                            if expired() or isinstance(self.policy, LegacyLinearPolicy) and not self.policy.thinks_less():
                                 raise
-                            if not self.policy.takes_less(exc):
+                            if isinstance(self.policy, KVOSPolicy) and not self.policy.takes_less(exc):
                                 exc.args = (exc.words(self.policy.what_fills(exc), without=len(self.policy.put_aside)),)
                                 raise
                             self.policy.cumulative_prompt_tokens -= req.prompt_tokens
@@ -3102,6 +3249,7 @@ class CodingAgentRunner:
         incomplete_cutoff = False
         completed_reply = False
         min_headroom = self.n_ctx
+        thinking_back: dict[str, int] = {}  # of the last request: what the model got back of its own thinking
         total_model_s = 0.0
         total_tool_s = 0.0
         total_ttft_ms = 0.0
@@ -3134,6 +3282,10 @@ class CodingAgentRunner:
                 self._cut_told |= new
                 yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "left_out", "files": sorted(new), "honest_label": kept_texts.told_hidden(new)})
 
+        def thinking_told() -> Iterator[tuple[str, dict[str, Any]]]:
+            while told := getattr(self.policy, "thinking_told", None):
+                yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "left_out", "files": [], "honest_label": told.pop(0)})
+
         def _rel_ms() -> float:
             return round(max(0.0, (time.perf_counter() - t_wall0) * 1000.0), 2)
 
@@ -3143,6 +3295,23 @@ class CodingAgentRunner:
                     self.kernel.emit(ev_name, dict(payload))
             except Exception:
                 pass
+
+        thinks_back = thoughts.chosen(self.kernel) != thoughts.OFF and thoughts.goes_back(self.kernel.adapter, self.thinker)
+        if isinstance(self.policy, KVOSPolicy):
+            self.policy.thinker = self.thinker
+            self.policy.sums = getattr(self.kernel, "thought_sums", None) if thinks_back and thoughts.chosen(self.kernel) == thoughts.MATTERS else None
+        thought_steps: list[dict[str, Any]] = []
+        self.so_far[thoughts.NOTE] = {"model": self.thinker, thoughts.PLACE: thoughts.place(self.kernel.adapter), "began": round(time.time(), 3), "steps": thought_steps}
+
+        def thought_now(until: Optional[int] = None) -> str:
+            """What goes back of the thinking of this step. It is noted in any case: the person can choose otherwise for the next request."""
+            text = "".join(thinking_parts[round_think_from:])
+            most = self.policy._output_chars(12_000) if isinstance(self.policy, KVOSPolicy) else 12_000
+            step = thoughts.step(text, round_idx, round_think_at, repeated=round_repeated, cut=round_cut, call_at=until, stopped=self._aborted or bool(broke) or expired(), most=most)
+            if step is None:
+                return ""
+            thought_steps.append(step)
+            return thoughts.text_of(step, "".join(thinking_parts)) if thinks_back else ""
 
         wanted = asked_tests.asked(user_prompt) if "run_command" in tool_names else None
         seen = box.asked = None if wanted is None else asked_tests.Seen(wanted)
@@ -3231,7 +3400,17 @@ class CodingAgentRunner:
                     box.run.may_read = frozenset()
                 in_request, to_do, there = [*in_request, *to_do], [], ""
 
+            if isinstance(self.policy, KVOSPolicy) and self.policy.sums is not None:
+                if box.let_read:  # what it thinks from now on holds text that the person has opened for this run only, and a sum-up can be asked for later
+                    self.policy.sums = None
+            if isinstance(self.policy, KVOSPolicy) and self.policy.sums is not None:
+                self.policy.put_sums()
+                self.policy.sums.answered()  # one that found no free place tries again
             req = self.policy.compose()
+            if (isinstance(self.policy, KVOSPolicy) and self.policy.compact_scope == "prompt" and self.policy.checkpoint_due(req.safe_tokens if self.policy._fold_by_room else req.prompt_tokens, 0, req.brick_tokens)
+                    and self.policy.thinking_leaves()):
+                self.policy.cumulative_prompt_tokens -= req.prompt_tokens
+                req = self.policy.compose()
             if (isinstance(self.policy, KVOSPolicy) and self.policy.compact_scope == "prompt"
                     and self.policy.session_tail and self.policy.checkpoint_due(req.safe_tokens if self.policy._fold_by_room else req.prompt_tokens, 0, req.brick_tokens)):
                 # Only the recomposed request goes to inference. Count its prompt once.
@@ -3268,6 +3447,10 @@ class CodingAgentRunner:
                 req = self.policy.compose()
                 headroom = self.n_ctx - (req.prompt_tokens if room is None else req.safe_tokens)
             min_headroom = min(min_headroom, headroom)
+            thinking_back = {"tokens": sum(map(_thinking_tokens, req.messages)), "steps": sum(thoughts.FIELD in m for m in req.messages)}
+            if earlier := [t for t in getattr(self.policy, "round_trace", ())[:getattr(self.policy, "_capsules", 0)] if getattr(t, "kind", "") == "thought"]:
+                thinking_back = {**thinking_back, "tokens": thinking_back["tokens"] + sum(map(estimate_tokens, earlier)), "answers": len(earlier)}
+            yield from thinking_told()
 
             for line in getattr(self.kernel, "room_told", [])[room_seen:]:
                 yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "card_full", "honest_label": line["text"], **line})
@@ -3276,7 +3459,7 @@ class CodingAgentRunner:
             if set(left_out) - told_left_out:
                 yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "left_out", "files": list(left_out), "honest_label": left_out_text(left_out)})
             told_left_out |= set(left_out)
-            yield from cut_meanwhile()
+            yield from itertools.chain(cut_meanwhile(), thinking_told())
             for info in getattr(self.policy, "after_edit_told", [])[after_edit_seen:]:
                 after_edit_seen += 1
                 yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "after_edit", "honest_label": after_edit.words(info), "after_edit": info})
@@ -3313,7 +3496,8 @@ class CodingAgentRunner:
             native_tool_calls: list[dict[str, Any]] = []
             last_stats: dict[str, Any] = {}
             round_think_chunks = 0
-            round_think_from = len(thinking_parts)
+            round_think_from, round_think_at, round_repeated = len(thinking_parts), sum(map(len, thinking_parts)), False
+            round_cut = False
             round_peak_p: Optional[float] = None
             round_p_loop_series: list[float] = []
             round_last_h20: Optional[float] = None
@@ -3356,7 +3540,7 @@ class CodingAgentRunner:
                 if set(left_out) - told_left_out:  # the server took less than was reckoned
                     yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "left_out", "files": list(left_out), "honest_label": left_out_text(left_out)})
                     told_left_out |= set(left_out)
-                yield from cut_meanwhile()
+                yield from itertools.chain(cut_meanwhile(), thinking_told())
                 if self._aborted:
                     yield ("aborted", {"round": round_idx, "reason": "aborted_by_human"})
                     break
@@ -3418,7 +3602,7 @@ class CodingAgentRunner:
                         loop_triggers += 1
                     yield ("loop_telemetry", {**ev, "round": round_idx})
                 elif etype == "repeated":
-                    repeated = ev["text"]
+                    repeated, round_repeated = ev["text"], True
                     yield ("context_relief", {"round": round_idx, "mode": self.mode, "action": "repeated", "honest_label": repeated, "text": repeated})
                 elif etype == "entropy":
                     h_v = ev.get("h_top20") if ev.get("h_top20") is not None else ev.get("h20")
@@ -3449,6 +3633,7 @@ class CodingAgentRunner:
                 yield ("token", {"delta": f"\n\n{more}", "round": round_idx})
 
             if self._aborted or expired():
+                thought_now()
                 final_text = more if there else "".join(content_parts) if self._aborted and "".join(content_parts).strip() else final_text
                 _emit_tl("timeline_span_end", {"thread_id": getattr(self.kernel, "active_thread_id", None), "span_id": live_th_sid, "status": "warn"})
                 if live_out_sid:
@@ -3528,6 +3713,7 @@ class CodingAgentRunner:
                 reply = more if there else reply
                 yield ("token", {"delta": f"\n\n{broke}" if reply or there else str(broke), "round": round_idx})
                 final_text = f"{reply[: find_unreadable_tool_call(reader.as_read(reply), tool_names)]}\n\n{broke}".lstrip()
+                thought_now()
                 if hasattr(self.policy, "record_assistant_turn"):
                     self.policy.record_assistant_turn(final_text, [])
                 else:
@@ -3547,6 +3733,7 @@ class CodingAgentRunner:
 
             # A tool call nobody could read is not an answer: never let the turn end on it as a success.
             unreadable_at: Optional[int] = None
+            thought_until: Optional[int] = None  # an unreadable call stands there in the thinking
             refused = last_stats.get("refused_call")  # the server could not read it either
             if refused:
                 calls, parse_errors = [], []
@@ -3557,7 +3744,7 @@ class CodingAgentRunner:
                 unreadable_at = find_unreadable_tool_call(reader.as_read(reply), tool_names)
                 if unreadable_at is None and not reply.strip():
                     # Some models leave the call inside their thinking and then say nothing.
-                    if find_unreadable_tool_call("".join(thinking_parts[round_think_from:]), tool_names) is not None:
+                    if (thought_until := find_unreadable_tool_call("".join(thinking_parts[round_think_from:]), tool_names)) is not None:
                         unreadable_at = 0
                 if unreadable_at is None and (parse_errors or finish_reason == "tool_calls"):
                     unreadable_at = len(reply)
@@ -3566,9 +3753,9 @@ class CodingAgentRunner:
 
             call_ids: list[str] = []
             if hasattr(self.policy, "record_assistant_turn"):
-                call_ids = self.policy.record_assistant_turn(kept_reply, calls, reader)
+                call_ids = self.policy.record_assistant_turn(kept_reply, calls, reader, thinking=thought_now(thought_until))
             else:
-                self.policy.record_assistant_reply(kept_reply)
+                self.policy.record_assistant_reply(kept_reply, thinking=thought_now(thought_until))
             if self.shadow is not None:
                 self.shadow.record_assistant_reply(reply)
 
@@ -3951,7 +4138,8 @@ class CodingAgentRunner:
             "unverified_edits": sorted(self.toolbox.mutated_paths_since_last_test),
             "shadow_ledger": self.shadow.snapshot() if self.shadow is not None else None,
             "tool_events": tool_events,
-            "thinking_text": "".join(thinking_parts),
+            "thinking_text": "".join(thinking_parts), thoughts.NOTE: self.so_far[thoughts.NOTE],
+            **({"thinking_back": thinking_back} if thinking_back.get("tokens") else {}),
             "final_text": "" if timed_out else final_text,
             "messages": messages_read,
             **({"repeated": repeated} if repeated else {}),

@@ -10,6 +10,8 @@ that holds no word of what was cut out.
 Some texts rest on that file and it is not noted: what the model has written itself, in this answer or an earlier one, and what a program printed
 that does not name the file. Of those the sentences are left out that repeat what was cut out since they were written (`cut_answers`).
 
+What the model thought (`thoughts`) goes whole or not at all: a sentence taken out of the middle of a thought would be missed by nobody.
+
 If the person hides a file, the same holds for its text, for earlier answers of the conversation that rest on it, and for what the model has written
 itself since it had it.
 """
@@ -21,6 +23,7 @@ from typing import Any, Callable, Collection, Iterable, Mapping, NamedTuple, Opt
 
 from kvlink import written_calls
 from kvlink.shown_name import shown_name
+from kvlink.studio.printed_lines import PREFIX
 
 DAMAGED = "damaged"  # among the known cuts: the list cannot be read, so nobody knows them
 _KEEPS = ("path", "subdir", "terminal", "id", "brick_id")  # arguments of a call that hold a name and no text of a file
@@ -43,6 +46,7 @@ class Kept(str):
     kind: str
     head: str
     what: tuple[str, ...]
+    stands_for: tuple["Kept", ...] = ()  # of a sum-up: the thinking in whose place it stands. It goes along only if that would
 
     def __new__(cls, text: str, sources: Iterable[Source] = (), kind: str = "read", head: str = "", what: Iterable[str] = ()) -> "Kept":
         self = super().__new__(cls, text)
@@ -93,7 +97,11 @@ def written(text: str, had: Collection[str], kind: str = "wrote", now: Optional[
 
 def like(old: Any, new: str) -> str:
     """`new` with the sources of `old`, in whose place it stands."""
-    return Kept(new, old.sources, old.kind, old.head, old.what) if isinstance(old, Kept) else new
+    if not isinstance(old, Kept):
+        return new
+    text = Kept(new, old.sources, old.kind, old.head, old.what)
+    text.stands_for = old.stands_for
+    return text
 
 
 def _texts_in(message: Mapping[str, Any]) -> list[Any]:
@@ -194,6 +202,11 @@ class Now:
             self._gone.update({f: f in hidden for f in new})
         return {f for f in files if self._gone[f]}
 
+    def _hide(self, text: Any) -> None:
+        """For the person: which hidden files this text rests on."""
+        gone = self.gone(f for s in text.sources if s.cuts is None for f in s.files)
+        self.hid.update(*self._kernel.printed.hidden([f for f in gone if f.startswith(PREFIX)]).values(), (f for f in gone if not f.startswith(PREFIX)))
+
     def _is_gone(self, name: str) -> bool:
         """The same for a name as the model has written it."""
         return bool(self.gone(self._kernel.in_the_project([name])))
@@ -218,9 +231,41 @@ class Now:
     def goes_along(self, text: Any) -> bool:
         return not self.rests_on_hidden(text) and not self.cut_since(text)
 
+    def _thought_goes(self, text: Kept) -> bool:
+        """What the model thought (`thoughts`) goes along whole or not at all: it quotes what it had in front of it, and nobody misses a sentence in it.
+        Not if one of its files was hidden, cut or forgotten since, nor if it repeats what was cut out of any other file."""
+        if self._kernel is None:
+            return True
+        if self.rests_on_hidden(text):
+            self._hide(text)
+            return False
+        if cut := self.cut_since(text):
+            for f, cuts in cut.items():
+                self.met.setdefault(f, set()).update(cuts)
+            return False
+        files, at = {f for s in text.sources for f in s.files}, float(text.what[0]) if text.what else 0.0
+        # also if the file was loaded again since: the person has taken out of it what was to be forgotten, and here it still stands
+        if files and (later := getattr(self._kernel, "forgotten_since", None)) is not None and (
+                later.ever(files.union(*self._kernel.graph.names_now(files).values()), at) or any(f.startswith(PREFIX) for f in files) and later.any_since(at)):
+            return False
+        if not all(map(self._thought_goes, text.stands_for)):
+            return False
+        if self._answers is None or (state := self._state or self._answers.look()) is None:
+            return True
+        self._state = state
+        knew = self._knew(text) or frozenset()
+        if any(at not in state.units and at not in knew for at in state.there):  # cut since, and nobody can compare it any more
+            return False
+        if found := self._answers.repeated(str(text), self._typed(), state=state):
+            for at in found:
+                self.met.setdefault(state.there[at][0], set()).add(at)
+        return not found
+
     def __call__(self, text: Any) -> Any:
         if not isinstance(text, Kept):
             return text
+        if text.kind == "thought":
+            return text if self._thought_goes(text) else ""
         if self.rests_on_hidden(text):
             if text.kind == "answer":
                 from kvlink.studio.old_answers import WITHHELD
@@ -228,7 +273,7 @@ class Now:
                 return f"{text.head}{WITHHELD}"
             put = self._in_place_of(text, "a file behind it is hidden from models now", False)
             if put != text:
-                self.hid |= self.gone(f for s in text.sources if s.cuts is None for f in s.files)
+                self._hide(text)
             return put
         if not (cut := self.cut_since(text)):
             return self._without_repeats(text)
@@ -344,6 +389,13 @@ class Now:
         out = []
         for m in messages:
             m = {**m, "content": self(m["content"])} if "content" in m else dict(m)
+            if "reasoning_content" in m:
+                if thought := self(m["reasoning_content"]):
+                    m["reasoning_content"] = thought
+                else:
+                    del m["reasoning_content"]
+                    if not m.get("content") and not m.get("tool_calls"):  # some servers take no message without a word
+                        m["content"] = "[What you thought here is left out.]"
             if any(isinstance(t, Kept) for t in _texts_in({"tool_calls": m.get("tool_calls")})):
                 m["tool_calls"] = [{**c, "function": {**c["function"], "arguments": self(c["function"].get("arguments"))}} for c in m["tool_calls"]]
             out.append(m)
@@ -378,6 +430,28 @@ class Transcript:
 
     def now(self, now: Now) -> str:
         return "".join(map(now, self._pieces))
+
+    def thinking_leaves(self, all_of_it: bool = False) -> int:
+        """There is no room for all: what the model thought before its earlier calls goes, but not the last of it. So many letters."""
+        old = [p for p in self._pieces if getattr(p, "kind", "") == "thought"][:None if all_of_it else -1]
+        self._pieces = [p for p in self._pieces if not any(p is o for o in old)]
+        return sum(map(len, old))
+
+    def last_thought(self) -> str:
+        return next((p for p in reversed(self._pieces) if getattr(p, "kind", "") == "thought"), "")
+
+    def last_thought_shorter(self, most: int) -> int:
+        """Of what the model thought before its last call only the end stays, `most` letters. So many letters left."""
+        from kvlink.studio import thoughts
+
+        i = next((i for i in range(len(self._pieces) - 1, -1, -1) if getattr(self._pieces[i], "kind", "") == "thought"), None)
+        if i is None:
+            return 0
+        head = f"\n\n{thoughts.BEFORE_A_CALL}\n"
+        if not (end := thoughts.shorter(like(old := self._pieces[i], old.removeprefix(head)), most)):
+            return 0
+        self._pieces[i] = like(old, f"{head}{end}")
+        return len(old) - len(self._pieces[i])
 
     def leave_out_first(self, letters: int, line: str) -> None:
         """So many letters from the beginning go; `line` says so."""

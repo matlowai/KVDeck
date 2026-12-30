@@ -1785,6 +1785,10 @@ class HeliosAdapter:
             out["lora_patch"] = lora_resp
         return out
 
+    def takes_thinking(self, model: str) -> bool:
+        """Whether the model gets the thinking of its earlier messages here (`thoughts`). Flare takes `reasoning_content` (its docs/api.md)."""
+        return True
+
     def capability(self) -> BackendCapability:
         return BackendCapability(
             tier=BackendTier.KV_NATIVE,
@@ -3844,6 +3848,10 @@ def _named(tokens_in: int, from_cache: int, tokens_out: int) -> dict[str, Any]:
 # Ollama keeps one text for each place that it answers at, and has one place unless it is told otherwise.
 _LLAMA_SERVER = ("llamacpp", "llama.cpp", "llama-server")  # how llama.cpp's server calls itself in its list
 _KEEP_OTHER_PROMPTS = ("sglang", "vllm", "llamacpp")
+# Servers that hand the thinking of an earlier message to the model's template, and the name of its field there. Read on December 30, 2026 in their
+# sources: vLLM entrypoints/openai/chat_completion/protocol.py (it renames `reasoning_content` to `reasoning` by itself), SGLang parser/jinja_template_utils.py,
+# llama.cpp common/chat.cpp, Ollama openai/openai.go. Any other server is not sent any: some refuse a field that they do not know.
+_TAKE_THINKING = {"vllm": "reasoning_content", "sglang": "reasoning_content", **dict.fromkeys(_LLAMA_SERVER, "reasoning_content"), "library": "reasoning"}  # "library": Ollama
 
 
 class OpenAIFallbackAdapter:
@@ -3854,6 +3862,7 @@ class OpenAIFallbackAdapter:
     address_by_variable: bool = False  # OPENAI_BASE_URL decided it
     keeps_other_prompts: bool = False  # known once the server has listed its models
     looks_only_at_the_question: bool = False  # it takes a question that leaves no room for the answer, and ends the answer when it is full
+    thinking_field: str = ""  # of an earlier message (`_TAKE_THINKING`). Known once the server has listed its models
     _service: str = OPENAI  # whose words and address count when it refuses
 
     def __init__(
@@ -3894,6 +3903,12 @@ class OpenAIFallbackAdapter:
         self._checkpoints: dict[str, list[str]] = {}
         self._tbw_tracker = _RollingTBWTracker(cap_bytes=DEFAULT_TBW_24H_CAP_BYTES)
         self._openai_limits = OutputLimits(OPENAI)  # for OpenAI's official address only
+
+    def takes_thinking(self, model: str) -> bool:
+        """Whether the model gets the thinking of its earlier messages here (`thoughts`)."""
+        if self._sizes is None:
+            self.health()
+        return bool(self.thinking_field)
 
     def goes_on_at(self, before: "OpenAIFallbackAdapter") -> None:
         """Another model at the same address: what is known about that address stays."""
@@ -4271,6 +4286,8 @@ class OpenAIFallbackAdapter:
         if system:
             first = system[0] if len(system) == 1 else {"role": "system", "content": "\n\n".join(str(m.get("content") or "") for m in system)}
             assembled_msgs = [first, *(m for m in assembled_msgs if m.get("role") != "system")]
+        if self.thinking_field not in ("", "reasoning_content"):
+            assembled_msgs = [{**{k: v for k, v in m.items() if k != "reasoning_content"}, self.thinking_field: m["reasoning_content"]} if "reasoning_content" in m else m for m in assembled_msgs]
         req_model = str(model_id or "").strip()
         eff_model = req_model if (req_model and req_model.lower() != "auto") else self.default_model
         payload: dict[str, Any] = {
@@ -4320,6 +4337,7 @@ class OpenAIFallbackAdapter:
         items = [i for i in (listed.get("data") or [] if isinstance(listed, dict) else []) if isinstance(i, dict)]
         self.keeps_other_prompts = any(str(i.get("owned_by") or "").lower() in _KEEP_OTHER_PROMPTS for i in items)
         self.looks_only_at_the_question = any(str(i.get("owned_by") or "").lower() in _LLAMA_SERVER for i in items)
+        self.thinking_field = next((f for i in items if (f := _TAKE_THINKING.get(str(i.get("owned_by") or "").lower()))), "")
         sizes: dict[str, Optional[int]] = {}
         props = functools.lru_cache(self._size_in_props)  # one question for a look, however many models there are
         for item in items:
@@ -4403,7 +4421,7 @@ class OpenAIFallbackAdapter:
         asked = self._tokens_of(payload)
         left = window - (asked or count)
         if left < least:
-            letters = sum(len(str(m.get("content") or "")) for m in payload["messages"]) + (len(json.dumps(tools, default=str)) if tools else 0)
+            letters = sum(len(str(m.get("content") or "")) + len(m.get(self.thinking_field or "") or "") for m in payload["messages"]) + (len(json.dumps(tools, default=str)) if tools else 0)
             raise too_long.TooLongError(too_long.Said(window, asked), least, letters, count)
         if asked and left < int(payload["max_tokens"]):
             payload["max_tokens"] = left
@@ -4556,7 +4574,7 @@ class OpenAIFallbackAdapter:
                         payload["max_tokens"], retried_max = least, True  # it names no numbers, and may only have less room for the answer
                         continue
                     if (said.sure or retried_plain) and not service:
-                        letters = sum(len(str(m.get("content") or "")) for m in payload["messages"]) + (len(json.dumps(tools, default=str)) if tools else 0)
+                        letters = sum(len(str(m.get("content") or "")) + len(m.get(self.thinking_field or "") or "") for m in payload["messages"]) + (len(json.dumps(tools, default=str)) if tools else 0)
                         too_much = too_long.TooLongError(said._replace(window=window), least, letters, count)
                         too_much.server_said = f"{exc.reason}: {err_body[:400]}"
                         raise too_much from None
@@ -4697,6 +4715,9 @@ class OpenRouterAdapter(OpenAIFallbackAdapter):
     @property
     def takes_tools(self) -> bool:
         return takes(self.listed, "tools")
+
+    def takes_thinking(self, model: str) -> bool:
+        return False  # it wants blocks of its own back (`reasoning_details`), which KVDeck does not keep
 
     def _resolve_max_model_len(self, model: str = "") -> Optional[int]:
         return openrouters_limits(self.listed)[0] or None
@@ -4965,6 +4986,9 @@ class CloudAdapter(OpenAIFallbackAdapter):
 
     def _broke_off(self, error: Any, *, has_answer: bool) -> CloudTrouble:
         return broke_off(who_answers(self.name, self.base_url), error, self.api_key, has_answer=has_answer)
+
+    def takes_thinking(self, model: str) -> bool:
+        return False  # Claude and Gemini take only their own signed blocks, and get them back within a run (`_ReplyMemory`)
 
     def _need_key(self) -> None:
         if not self.api_key and self.official:  # elsewhere there may be a server that needs none
@@ -6069,6 +6093,9 @@ class HybridOracleAdapter:
     """Ring 2 HYBRID adapter pairing a local KV-native body with a cloud TEXT_API oracle."""
 
     name: str = "hybrid_oracle"
+
+    def takes_thinking(self, model: str) -> bool:
+        return False  # a service answers here
 
     def __init__(
         self,
