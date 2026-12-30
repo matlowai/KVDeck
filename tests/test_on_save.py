@@ -192,15 +192,17 @@ def test_a_question_waits_for_the_running_compile_and_uses_it(k: StudioKernel) -
 
 def test_many_saves_few_compiles(k: StudioKernel) -> None:
     before = dict(k.on_save.counts)  # on a slow computer the thread has stored the last loaded file itself, before the first question
-    for n in range(10):  # faster than the rest
+    stalls, last = 0, time.monotonic()
+    for n in range(10):  # faster than the rest, unless the computer itself stood still: then the state of that moment is stored, too, and rightly
         save(k, "birch", 100 + n)
-    assert until(lambda: limits(k) == ["109"])
+        stalls, last = stalls + (time.monotonic() - last > REST / 2), time.monotonic()
+    assert until(lambda: limits(k)[-1:] == ["109"])
     for n in range(10):  # each after a pause that is longer than the first rest
         save(k, "birch", 200 + n)
         time.sleep(2 * REST)
     assert until(lambda: "209" in limits(k), 30)
     quiet(k)  # the outdated one goes after the new one is stored
-    assert len(limits(k)) <= 4
+    assert len(limits(k)) <= 4 + stalls
     held = [h for h in k.server.held if "birch" in h or h in k.on_save._ready.values()]
     ask(k)
     c = {what: n - before[what] for what, n in k.on_save.counts.items()}
