@@ -385,9 +385,9 @@ class AgentRuns:
                     if rel == "." or rel in may_read:
                         continue
                     mode, why = g.evaluate_path_mode(rel)[:2]
-                    if mode == "deny" or g.is_locked_path(rel) or (root / rel).is_file() and not self.kernel.model_may_see(rel):
+                    if mode == "deny" or g.is_locked_path(rel) or os.path.isfile(root / rel) and not self.kernel.model_may_see(rel):
                         return _names_hidden([rel])
-                    if takes_away and (root / rel).is_dir() and (inside := self._files.first_hidden_in(rel)):
+                    if takes_away and os.path.isdir(root / rel) and (inside := self._files.first_hidden_in(rel)):
                         return f"It takes away {shown_name(inside)}, which is hidden from models."
                     if not sign and why.startswith("Default mode") and re.fullmatch(r"['\"]?[\w-]+['\"]?", raw) and not os.path.lexists(root / rel):
                         continue  # `npm test`: a word, and nobody has written a rule about it
@@ -460,7 +460,7 @@ class AgentRuns:
         """The files of the project that a command names itself."""
         files = self._files
         return {n for part, _, folders in files.pieces(re.sub(r"\\\n", "", command)) for _, _, found in files.named(part, folders) for n in found or ()
-                if (self.kernel.workspace_root / n).is_file()}
+                if os.path.isfile(self.kernel.workspace_root / n)}
 
     def named_in_output(self, command: str, printed: str) -> set[str]:
         """The files of the project of which an output says that lines of it are from there (`_LINE_OF`)."""
@@ -1031,7 +1031,7 @@ class AgentRuns:
             place = self.kernel.guardrails.check_file_access(name, op="write", actor="human", audit=False, own=True)[0]
         except PermissionError:
             return True
-        return not os.access(next((p for p in place.parents if p.exists()), place.parent), os.W_OK)
+        return not os.access(next((p for p in place.parents if os.path.exists(p)), place.parent), os.W_OK)
 
     def _size(self, name: str) -> int:
         try:

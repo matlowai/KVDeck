@@ -49,7 +49,7 @@ from kvlink.studio.hidden_output import LEFT_OUT, ends, ends_without
 from kvlink.studio.key_texts import KeyTexts, not_keys
 from kvlink.studio.line_ends import plain
 from kvlink.studio.mcp_connector import stored_keys, without_keys
-from kvlink.studio import found_lines, git_source, last_step, ordinary_harm, round_notes, stopping, undo_marks
+from kvlink.studio import asked_tests, found_lines, git_source, last_step, ordinary_harm, round_notes, stopping, undo_marks
 from kvlink.studio.runs_later import WHY
 from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog, _mark
 from kvlink.studio.stashes import Stashes
@@ -330,6 +330,7 @@ class CodingToolbox:
         self.file_digests: dict[str, FileDigest] = {}
         self.stale_edit_count: int = 0
         self._edits_made = EditsMade()
+        self.asked: Optional[asked_tests.Seen] = None  # the tests that the request of this run names
         self.log: Optional[RunLog] = None  # only while a second try is possible (`second_try`)
         self._running: Optional[subprocess.Popen[str]] = None
         self._stopped = False
@@ -1635,8 +1636,13 @@ class CodingToolbox:
             stderr_txt = f"{stderr_txt}\n[{TAKEN_BACK} So the command was ended. What it had changed until then stays.]".lstrip()
         self.kernel.terminals.note(cmd_str, getattr(self.kernel._doing, "by", ""), exit_code, "\n".join(filter(None, (stdout_txt.rstrip("\n"), stderr_txt.rstrip("\n")))), codes.whose, codes.failed)
         self.command_run_count += 1
-        if not timed_out and not self.stashes.left() and round_notes.tests_passed(cmd_str, f"{stdout_txt}\n{stderr_txt}", exit_code, codes.tests):
+        said = None if timed_out or self.stashes.left() else round_notes.tests_passed(cmd_str, f"{stdout_txt}\n{stderr_txt}", exit_code, codes.tests)
+        if said:
             self.mutated_paths_since_last_test.clear()
+        if self.asked is not None:  # here is the whole output: what the model gets of a long one is its two ends
+            if round_notes.is_edit(cmd_str, bool(rescan["changed"] or rescan["deleted"])):  # before the tests: `sed -i ... && pytest` tests the new code
+                self.asked.changed()
+            self.asked.ran(cmd_str, f"{stdout_txt}\n{stderr_txt}", said)
         if self.log is not None:
             self.log.ran(
                 cmd_str, int(timeout), f"{stdout_txt}\n{stderr_txt}", exit_code=exit_code if codes.failed else 0, cut_off=timed_out,

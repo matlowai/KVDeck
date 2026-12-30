@@ -128,7 +128,7 @@ class CommandFiles:
             elif (goes := _GOES.match(part)) and then not in ("|", "|&", "&"):
                 to = os.path.expanduser(re.sub(r"\\(.)", r"\1", goes[1].strip("'\"")))
                 new = [os.path.normpath(os.path.join(f, to)) for f in folders]
-                certain = then != "||" and "$" not in to and all((self.root / n).is_dir() for n in new)
+                certain = then != "||" and "$" not in to and all(os.path.isdir(self.root / n) for n in new)  # os.path: a folder that may not be entered is no fault
                 folders = new if certain else list(dict.fromkeys([".", folders[-1], new[-1]]))
                 been += folders
             if outside and part.count(")") > part.count("("):
@@ -166,13 +166,13 @@ class CommandFiles:
         alone = any(w == "--new-file" or re.fullmatch(r"-\w*N\w*", w) for w in options)  # it shows also what is only on one side
         folders, files = [], []
         for p in places:
-            (folders if (self.root / p).is_dir() else files).append(p)
+            (folders if os.path.isdir(self.root / p) else files).append(p)
         files = [f for f in files if os.path.basename(f) not in left_out]
-        out = [n for d in folders for f in files if (self.root / (n := os.path.normpath(f"{d}/{os.path.basename(f)}"))).is_file()]
+        out = [n for d in folders for f in files if os.path.isfile(self.root / (n := os.path.normpath(f"{d}/{os.path.basename(f)}")))]
         for d in folders if len(folders) > 1 else ():
             for n in self._hidden_below(d):
                 rest = os.path.relpath(n, d)
-                others = [o for o in folders if o != d and (self.root / o / rest).is_file()]
+                others = [o for o in folders if o != d and os.path.isfile(self.root / o / rest)]
                 if not (deep or os.sep not in rest) or not (others or alone) or any(fnmatch.fnmatchcase(one, x) for x in left_out for one in rest.split(os.sep)):
                     continue
                 with contextlib.suppress(OSError):
@@ -228,7 +228,7 @@ class CommandFiles:
                     continue
                 with contextlib.suppress(OSError, ValueError):
                     for place in (self.root / f / os.path.expanduser(name) for f in folders):
-                        if os.path.lexists(place) or re.search(r"[*?\[]", name) and "/" in name or (sign or "/" in name) and place.parent.is_dir():
+                        if os.path.lexists(place) or re.search(r"[*?\[]", name) and "/" in name or (sign or "/" in name) and os.path.isdir(place.parent):
                             yield sign, said, name
                             break
 
@@ -249,10 +249,10 @@ class CommandFiles:
                 if found is None:  # any of them may be among so many
                     out.update(self.all_hidden_in("."))
                 named += found or ()
-            places = [rel for rel in named if (self.root / rel).is_dir()]
+            places = [rel for rel in named if os.path.isdir(self.root / rel)]
             for folder in (places or self.in_project(folders)) if through else ():
                 out.update(self.all_hidden_in(folder))
-            hidden = {rel for rel in named if (self.root / rel).is_file() and not self.may_see(rel)}
+            hidden = {rel for rel in named if os.path.isfile(self.root / rel) and not self.may_see(rel)}
             out |= hidden
             keys.update(filter(holds_keys, hidden))
         return sorted(not_keys(out, hides_keys) | keys)
@@ -419,7 +419,7 @@ class HiddenOutput:
         if not asked and not changed:
             return set()
         folders = [self.root / f for _, _, folders in files.pieces(command) for f in folders]
-        tops = {next((p for p in (f, *f.parents) if (p / ".git").exists()), f) for f in map(Path, map(os.path.normpath, folders))}
+        tops = {next((p for p in (f, *f.parents) if os.path.exists(p / ".git")), f) for f in map(Path, map(os.path.normpath, folders))}
         found = set()
         with files.rules.one_look():
             for name in asked | changed:

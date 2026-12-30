@@ -67,7 +67,7 @@ from kvlink.studio.coding_tools import (
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.cuts import MARKS as CUT_MARKS
 from kvlink.studio import second_try as second
-from kvlink.studio import at_once, fetched, kept_texts, mailbox, old_answers, last_step, round_notes, stashes, stopping, too_long
+from kvlink.studio import asked_tests, at_once, fetched, kept_texts, mailbox, old_answers, last_step, round_notes, stashes, stopping, too_long
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
 from kvlink.studio.hidden_output import CutMeanwhile, HiddenMeanwhile
 from kvlink.studio.part_ids import mark_of
@@ -3146,7 +3146,9 @@ class CodingAgentRunner:
             except Exception:
                 pass
 
-        only_commands = round_notes.OnlyCommands(limited=self.max_rounds is not None or self.timeout_s is not None)
+        wanted = asked_tests.asked(user_prompt) if "run_command" in tool_names else None
+        seen = box.asked = None if wanted is None else asked_tests.Seen(wanted)
+        only_commands = round_notes.OnlyCommands(limited=self.max_rounds is not None or self.timeout_s is not None, seen=seen)
         circles, came_since = round_notes.Circles(), False
         consecutive_read_only_rounds = 0
         wrapup_nudge_sent = False
@@ -3736,6 +3738,8 @@ class CodingAgentRunner:
                         self.shadow.record_tool_outcome(call, out)
                     if call["name"] in OWN_WRITES and out.get("ok"):
                         only_commands.edited()
+                        if seen is not None:
+                            seen.changed(str(out.get("path") or call["arguments"].get("path") or ""))
                     elif call["name"] == "run_command":
                         round_had_code_edit |= only_commands.ran(str(out.get("command") or ""), out, in_stash=bool(box.stashes.left()))
                     rec_span_id = (out.get("span") or {}).get("span_id") if isinstance(out.get("span"), Mapping) else None

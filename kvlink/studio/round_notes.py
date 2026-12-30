@@ -18,6 +18,7 @@ import time
 from typing import Any, Mapping, Optional, Sequence
 
 from kvlink.studio import last_step
+from kvlink.studio.asked_tests import Seen
 from kvlink.studio.second_try import _COLOUR, is_test, read_result
 
 ROUNDS = 4  # with only commands, once something has been edited: then most runs test and end
@@ -42,14 +43,20 @@ _EDITS = re.compile(r"\b(?:sed|perl|ruby)\s+(?:-\S+\s+)*-\w*i|\bpatch\b|\bgit\s+
 
 _HEAD = "[HARNESS CHECKPOINT] {} rounds in a row only ran commands. "
 _NO_LIMIT = "That is only a note: there is no limit on rounds or time. "
+_ONLY_LISTS = re.compile(r"\s--(?:co|collect-only|fixtures|markers|version|help)\b")  # pytest ends well then too, and has run nothing
 _CHANGES = "If the request asks for changes and you know the fix, make it now. "
+
+
+def is_edit(command: str, changed: bool) -> bool:
+    """Whether a command after which files were different is one of the agent's edits. A build and a test write files too."""
+    return changed and _EDITS.search(command) is not None
 
 
 def tests_passed(command: str, output: str, exit_code: Optional[int], ended_well: Optional[bool] = None) -> Optional[bool]:
     """What an output says of the tests in it. None: it was no test, it ran on other code, or nobody can tell.
 
     `ended_well`: what their own exit codes say (`whose_code`). That counts more than the output, of which `tail` may have left the end of one run."""
-    if _OTHER_CODE.search(command):
+    if _OTHER_CODE.search(command) or _ONLY_LISTS.search(command):
         return None
     if ended_well is not None:
         return ended_well
@@ -108,8 +115,9 @@ def in_circles(calls: Sequence[Mapping[str, Any]], since: float, pause_s: float)
 class OnlyCommands:
     """Counts the rounds of one run, and keeps how the last tests went. `limited`: somebody has set a limit of rounds or time for it."""
 
-    def __init__(self, limited: bool = False) -> None:
+    def __init__(self, limited: bool = False, seen: Optional[Seen] = None) -> None:
         self._limited = limited
+        self._seen = seen  # the tests that the request names. What they said counts more than which tests ran last
         self._rounds = 0
         self._edited = False
         self._passed: Optional[bool] = None
@@ -117,7 +125,7 @@ class OnlyCommands:
 
     def ran(self, command: str, out: Mapping[str, Any], in_stash: bool = False) -> bool:
         """After each command, whether it was an edit. `in_stash`: the agent's changes lie in the stash, so tests say nothing of them."""
-        edits = bool(out.get("mutated_paths")) and _EDITS.search(command) is not None
+        edits = is_edit(command, bool(out.get("mutated_paths")))
         if edits:  # before what it may say of tests: `sed -i ... && pytest` tests the new code
             self.edited()
         said = None if in_stash else tests_passed(command, f"{out.get('stdout') or ''}\n{out.get('stderr') or ''}", out.get("exit_code"), out.get("tests_passed"))
@@ -133,17 +141,30 @@ class OnlyCommands:
         """The note, when it is due. As long as it would say the same again it comes after twice as many rounds each time: one run got it 23 times,
         word for word, and began to speak of a limit that does not exist."""
         self._rounds = self._rounds + 1 if commands and not edits else 0
-        times = self._told[1] if self._told[0] == str(self._passed) else 0
+        # "Everything passes" only if that is so of the tests that the request names: other green ones ran last in 24 of 694 real runs while those were red
+        asked = self._seen.passed() if self._passed and self._seen is not None and self._seen.changes else True
+        state = f"{self._passed} {asked}"
+        times = self._told[1] if self._told[0] == state else 0
         if self._rounds < (most := (ROUNDS if self._edited else ROUNDS_BEFORE_AN_EDIT) * 2**times):
             return None
-        self._rounds, self._told = 0, (str(self._passed), times + 1)
-        head = _HEAD.format(most)
+        self._rounds, self._told = 0, (state, times + 1)
+        head, on = _HEAD.format(most), "" if self._limited else _NO_LIMIT
+        if asked is False:
+            return (
+                f"{head}{on}Of the tests that the request asks for, these failed when they last ran: {self._seen.which()}. They have to pass, also if they failed before, "
+                "and other tests that pass do not count for them: go on, find the cause and change the code. If the request asks a question, change nothing: answer it."
+            )
+        if asked is None:
+            return (
+                f"{head}{on}The request asks that these tests pass, and KVDeck has not seen them pass since your last change: {self._seen.names(self._seen.not_run())}. "
+                "Run them. If they pass, change nothing more and give your answer."
+            )
         if self._passed:
             return f"{head}{_CHANGES}If it asks a question, or everything passes, change nothing more and give your answer."
         if self._passed is None:
             return f"{head}{_CHANGES}If it asks a question, change nothing: answer it, or look on if something is still missing."
         return (
-            f"{head}{'' if self._limited else _NO_LIMIT}The last tests that ran did not all pass. A test that the request asks for has to pass, also if it "
+            f"{head}{on}The last tests that ran did not all pass. A test that the request asks for has to pass, also if it "
             "failed before: while one fails, go on, find the cause and change the code. If only other tests fail, and they fail without your change too, "
             "change nothing more and give your answer, and name them there. If the request asks a question, change nothing: answer it."
         )
