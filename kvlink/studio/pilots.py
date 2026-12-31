@@ -22,7 +22,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import name_meant, shown_name
-from kvlink.studio import after_edit, cloud_chat, cut_answers, fetched, first_place, old_answers, part_ids, pilot_actions, stopping
+from kvlink.studio import after_edit, cloud_chat, cut_answers, fetched, first_place, old_answers, part_ids, pilot_actions, server_keys, stopping
 from kvlink.studio.adapters import CloudAdapter, HybridOracleAdapter
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, CallerView
@@ -104,7 +104,7 @@ class Pilots(Work):
         self.passes = Passes()
         self.rights = Rights(kernel.workspace_root)
         self.accounts: Any = None  # the connected services, set by the server
-        self.keys = KeyTexts(kernel.workspace_root, lambda: hides_keys(kernel))  # they are taken out of all that an agent gets
+        self.keys = KeyTexts(kernel.workspace_root, lambda: hides_keys(kernel), lambda: server_keys.of_studio(kernel))  # they are taken out of all that an agent gets
         self._read_ok: dict[str, dict[str, frozenset[str]]] = {}  # agent -> conversation of the person that it may read -> the answers in it at the question
         self._held_back: dict[tuple[str, str], list[str]] = {}  # agent, command -> hidden files whose text was left out of what it printed
         self._not_done: list[dict[str, str]] = []  # a yes of the person that was not carried out, and why: said once on the page

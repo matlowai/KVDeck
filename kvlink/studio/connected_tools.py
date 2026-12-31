@@ -17,7 +17,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Collection, Iterator, Mapping, Optional
 
-from kvlink.studio import agent_runs, stopping
+from kvlink.studio import agent_runs, server_keys, stopping
 from kvlink.studio.cut_note import cut_at_line
 from kvlink.studio.hidden_output import CommandFiles
 
@@ -111,7 +111,7 @@ def use(kernel: Any, client: Any, name: str, args: Mapping[str, Any], *, actor: 
     if client.effective_tool_policy(sid, tool) == "deny":
         return no(f"{tool} of {client.name(sid)} is switched off.", denied=True)
     if why := client.why_not(sid, **limit()):  # before anybody is asked, and only now it is known which tools it marks as reading
-        return no(why)
+        return no(server_keys.of_studio(kernel).out_of(why) if asks else why)  # its last words can hold its key, or its address
     hidden = hidden_in(kernel, args, view) if asks else []
     if asks and (hidden or client.effective_tool_policy(sid, tool) == "confirm"):
         beforehand = f"{agent_runs._names_hidden(hidden)} Such a call always asks, whatever the person has chosen." if hidden else "The person can allow it beforehand, on the server's card in KVDeck."
@@ -128,6 +128,7 @@ def use(kernel: Any, client: Any, name: str, args: Mapping[str, Any], *, actor: 
     out = client.call_tool(sid, tool, args, **limit())
     if not asks:
         return out
+    out = server_keys.of_studio(kernel).in_texts(out)
     if out.get("timed_out") and (left := box.time_for_commands()) is not None and left <= 0:
         out["error"] += " The time for this request is nearly over. Give your answer now."
     # For a helper only the files count that a person has allowed it, as with its commands (`may_show`).

@@ -492,6 +492,11 @@ class StudioMCPClientManager:
         else:
             self._servers[sid] = entry
 
+    def entries(self) -> list[dict[str, Any]]:
+        """How the servers are reached, with their keys, for `server_keys`. Never for a page or a model."""
+        with self._lock:
+            return [{k: s.get(k) for k in ("headers", "env", "url", "command")} for s in self._servers.values()]
+
     def _known(self, server_id: str) -> str:
         sid = str(server_id or "").strip().lower()
         with self._lock:
@@ -821,20 +826,28 @@ class StudioMCPClientManager:
             tools = copy.deepcopy([t for its in self._tools_by_server.values() for t in its])
         return [{**t, "policy": self.effective_tool_policy(t["server_id"], t["raw_name"])} for t in tools]
 
+    def _without_keys(self, srv: Mapping[str, Any]) -> Callable[[Any], Any]:
+        """For the card: agents that use the page read it too, and whoever looks at the screen."""
+        from kvlink.studio import server_keys
+
+        if self.guardrails is None or not self.guardrails.switches.on("hide_secret_files"):
+            return lambda said: said
+        return server_keys.of_servers([srv]).in_texts
+
     def _public_server(self, sid: str) -> dict[str, Any]:
         with self._lock:
             srv = copy.deepcopy(self._servers.get(sid) or {})
             status, conn = dict(self._status.get(sid) or {"state": "off"}), self._conns.get(sid)
             tools = copy.deepcopy(self._tools_by_server.get(sid) or [])
-        own = srv.get("tool_policies") or {}
+        own, clean = srv.get("tool_policies") or {}, self._without_keys(srv)
         for t in tools:
             t.update(policy=self.effective_tool_policy(sid, t["raw_name"]), choice=own.get(t["raw_name"]) or "", rule=self.rule(sid, t["raw_name"]))
         return {
             "id": sid,
             "name": srv.get("name", sid),
             "transport": srv.get("transport", "stdio"),
-            "command": srv.get("command") or [],
-            "url": srv.get("url") or "",
+            "command": clean(srv.get("command") or []),
+            "url": clean(srv.get("url") or ""),
             "header_keys": list((srv.get("headers") or {}).keys()),  # never what stands in them
             "default_policy": srv.get("default_policy", "confirm"),
             "enabled": bool(srv.get("enabled", True)),
@@ -842,8 +855,8 @@ class StudioMCPClientManager:
             "project_id": srv.get("project_id"),
             "state": status["state"],
             "connected": status["state"] == "on",
-            "error": status.get("error"),
-            "says": conn.last_words() if conn is not None and status["state"] == "starting" else "",
+            "error": clean(status.get("error")),
+            "says": clean(conn.last_words()) if conn is not None and status["state"] == "starting" else "",
             "tool_count": len(tools),
             "tools": tools,
             "server_info": status.get("server_info"),

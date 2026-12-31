@@ -15,6 +15,7 @@ import pytest
 
 from kvlink.studio.agent_runs import Texts
 from kvlink.studio.coding_tools import CodingToolbox
+from kvlink.studio.key_texts import NOT_SHOWN
 from kvlink.studio.pilot_rights import Rights
 from kvlink.studio.runs_later import runs_later
 
@@ -251,7 +252,7 @@ def with_keys(world):
 def test_keys_with_a_remark_behind_them_and_in_json_stay_out(with_keys) -> None:
     keys = with_keys.pilots.keys
     out = keys.hide_from_output(f"{LIVE} {SHOP} {CLOUD} {CERTIFICATE} a # b-77 service_account production")
-    assert out.replace("[a key, not shown]", "-") == "- - - - - service_account production"
+    assert out.replace(NOT_SHOWN, "-") == "- - - - - service_account production"
     assert CLOUD not in (copy := keys.hide_in((with_keys.kernel.workspace_root / "secrets/cloud.json").read_text())) and "service_account" in copy
 
 

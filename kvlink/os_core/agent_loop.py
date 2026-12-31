@@ -862,7 +862,7 @@ class AgentLoop:
                 res = {"ok": True, "tool": "kv.commit_turn", "node_id": node.node_id, "label": node.label}
             elif tname in self.runtime.extensions.tools:
                 ext_tool = self.runtime.extensions.tools[tname]
-                out = ext_tool.handler(**args) if args else ext_tool.handler()
+                out = self.runtime.tools.server_keys().in_texts(ext_tool.handler(**args) if args else ext_tool.handler())
                 res = out if isinstance(out, dict) else {"ok": True, "tool": tname, "result": out}
             else:
                 return {"ok": False, "tool": tname, "error": f"Unknown tool: {tname!r}"}

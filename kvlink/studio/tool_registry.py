@@ -29,7 +29,7 @@ from typing import Any, Mapping, Optional, Sequence
 from kvlink.paths import without_dot_slash
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import name_behind, shown_name, with_shown_names
-from kvlink.studio import connected_tools, found_files
+from kvlink.studio import connected_tools, found_files, server_keys
 from kvlink.studio.cut_note import cut_at_line
 
 try:
@@ -731,7 +731,7 @@ class StudioToolRegistry:
                     return {"ok": False, "tool": tname, "denied": True, "error": "; ".join(gate.get("reasons") or ["Vetoed by extension"])}
                 try:
                     out = self._ext_mgr.tools[raw_ext].handler(**args)
-                    raw_txt = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+                    raw_txt = server_keys.of_studio(self.kernel).out_of(out if isinstance(out, str) else json.dumps(out, ensure_ascii=False))
                     return {"ok": True, "tool": tname, "raw_text": cut_at_line(raw_txt, 12_000, of="this result"), "summary": raw_txt[:200], "mutated_paths": []}
                 except Exception as exc:
                     return {"ok": False, "tool": tname, "error": str(exc), "mutated_paths": []}

@@ -34,8 +34,8 @@ class Switch(NamedTuple):
 # The defaults are what KVDeck did before there were switches. Another default needs a matched comparison first.
 # `leave_out_repeats` came later, with a cut that holds for old answers too. How much it leaves out was measured before (docs/CHANGES.md).
 SWITCHES: tuple[Switch, ...] = (
-    Switch("hide_secret_files", "Hide files with passwords (.env, *.pem, id_rsa and others) from models.",
-           "Off: models can read them like any other file.", True),
+    Switch("hide_secret_files", "Hide files with passwords (.env, *.pem, id_rsa and others) and the keys of connected servers from models.",
+           "Off: models can read them like any other file, and the keys where a command prints them.", True),
     Switch("hide_keys", "Hide passwords and keys from your other agents, such as Claude Code.",
            "Off: they get them as they are. The Desk shows them too if you choose off for all projects.", True),
     Switch("hide_git_ignored", "Leave files that Git ignores out of the lists and searches of models.",

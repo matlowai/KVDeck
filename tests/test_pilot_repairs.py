@@ -18,6 +18,7 @@ import time
 import pytest
 
 from kvlink.studio import adapters
+from kvlink.studio.key_texts import NOT_SHOWN
 from kvlink.studio.mcp_connector import agents_folder
 
 from test_pilot_rights import (  # noqa: F401
@@ -551,14 +552,14 @@ def test_keys_in_env_are_shown_to_nobody(world, quick) -> None:
             text = c.tool("result", id=d[2]["id"])[1] if d[2].get("id") else d[1]
             assert "exit=0" in text and SECRET not in text and "river-9341" not in text, (choice, command, text)
             if ">" not in command:
-                assert "[a key, not shown]" in text and "development" in text and "garden_project_7" in text  # what is no secret stays
+                assert NOT_SHOWN in text and "development" in text and "garden_project_7" in text  # what is no secret stays
         for path in ("copy.txt", "values.txt"):
             assert SECRET not in str(c.tool("read", path=path)), (choice, path)
         assert SECRET not in str(c.tool("search", query="PASSWORD"))
         assert "PASSWORD" in (world.project / "copy.txt").read_text()
     assert SECRET in c.tool("read", path="notes.md")[1]  # a note of the person is no store of keys
     c.tool("read", path="copy.txt")
-    ok, text, _ = c.tool("write", path="copy.txt", text="PASSWORD=[a key, not shown]\n")
+    ok, text, _ = c.tool("write", path="copy.txt", text=f"PASSWORD={NOT_SHOWN}\n")
     assert not ok and "would lose the key" in text and SECRET in (world.project / "copy.txt").read_text()
 
 

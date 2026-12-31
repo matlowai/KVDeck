@@ -12,7 +12,7 @@ import time
 import pytest
 
 from kvlink.studio.coding_tools import CodingToolbox
-from kvlink.studio.key_texts import KeyTexts
+from kvlink.studio.key_texts import NOT_SHOWN, KeyTexts
 
 from test_pilot_repairs import said_to_person, talk, titles
 from test_pilot_rights import Page, choose, here, press, quick, shown, waiting  # noqa: F401
@@ -236,7 +236,7 @@ def test_ordinary_output_with_an_ordinary_env(world, quick) -> None:
     for t in ("session", "me"):
         choose(srv, t)
         text = c.tool("run_command", command="cat compose.yml; echo 'ready on http://localhost:3000 n_ctx=262144'; echo sk-real-abc123def456")[1]
-        assert "image: postgres:16" in text and "http://localhost:3000 n_ctx=262144" in text and text.count("[a key, not shown]") == 1
+        assert "image: postgres:16" in text and "http://localhost:3000 n_ctx=262144" in text and text.count(NOT_SHOWN) == 1
 
 
 # ---------------------------------------------------------------- several yeses for one file

@@ -38,6 +38,8 @@ coding_tools.py:CodingToolbox.read_file
 # Tools of an agent that get the text from one of those above, or refuse files with a cut, or change them beside it.
 AGENT_TOOLS = """
 coding_tools.py:CodingToolbox.edit_file
+coding_tools.py:CodingToolbox.write_file
+coding_tools.py:CodingToolbox._loses_a_key
 coding_tools.py:CodingToolbox.edits_not_to_make.read
 coding_tools.py:CodingToolbox._execute
 kernel.py:StudioKernel._execute_core_tool
@@ -189,6 +191,7 @@ mcp_connector.py:Connector._keep_key
 mcp_connector.py:Connector._own_key
 mcp_connector.py:Connector._every_key
 mcp_connector.py:stored_keys
+server_keys.py:_of_list
 key_texts.py:KeyTexts._text
 started_by.py:_from_proc
 started_by.py:_had

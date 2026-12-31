@@ -23,7 +23,8 @@ from kvlink.folder_walk import SEARCH_LIMIT, walk_names
 from kvlink.studio.guardrails import ENV_TEMPLATE, USUAL_SECRETS, fits_any
 from kvlink.studio.mcp_connector import stored_keys, without_keys
 
-NOT_SHOWN = "[a key, not shown]"
+NOT_SHOWN = "[KVDeck hides a key here from you, the real text has it]"  # true wherever it stands. With shorter words a model once told the person that the file itself had no key in it
+MARK_WRITTEN = f"[In your text stands {NOT_SHOWN}. That is KVDeck's mark for a key that you were not shown, and no key. If the key was to stand there, tell the person.]"
 LINE_NOT_SHOWN = "[a line of a hidden file, not shown]"
 _PATTERNS = tuple(sorted(USUAL_SECRETS))
 _ENDINGS = (".example", ".sample", ".template", ".dist")  # beside `.env`: what stands there too is no secret
@@ -203,8 +204,9 @@ def between(word: str) -> str:
 class KeyTexts:
     """Of one project. The files are looked for when a command has run or may run, and read again only if they changed."""
 
-    def __init__(self, root: Path, on: Callable[[], bool] = lambda: True) -> None:
+    def __init__(self, root: Path, on: Callable[[], bool] = lambda: True, of_servers: Callable[[], Any] = lambda: None) -> None:
         self.root, self.on = str(root), on  # `on`: `hides_keys`. KVDeck's own keys, which open the rights of agents, stay out in any case
+        self._of_servers = of_servers  # `server_keys.of_studio`: they have a switch of their own
         self._names: Any = None
         self._read: dict[str, tuple[tuple[int, int], _Found]] = {}
 
@@ -264,22 +266,35 @@ class KeyTexts:
             text = "".join(line.replace(line.strip(), LINE_NOT_SHOWN) if line.strip() in settings else line for line in text.splitlines(keepends=True))
             if long := [between(s) for s in sorted(settings, key=len, reverse=True) if len(s) >= 20]:
                 text = re.sub("|".join(long), LINE_NOT_SHOWN, text)
-        return without_keys(text, stored_keys())
+        return self._without_ours(text)
 
-    def hide_in(self, value: Any) -> Any:
-        """The texts of an answer (one, or all in it) without what is a copy of such a file."""
-        lines, own = {a: b for f in (self._all().values() if self.on() else ()) for a, b in f.lines.items()}, stored_keys()
+    def _without_ours(self, value: Any) -> Any:
+        """Without the keys that KVDeck itself keeps: those of agents and those of connected servers."""
+        own, servers = stored_keys(), self._of_servers()
 
         def clean(v: Any) -> Any:
             if isinstance(v, str):
-                for line in sorted((k for k in lines if k in v), key=len, reverse=True):
-                    v = v.replace(line, lines[line])
                 return without_keys(v, own)
             if isinstance(v, dict):
                 return {k: clean(x) for k, x in v.items()}
             return [clean(x) for x in v] if isinstance(v, (list, tuple)) else v
 
-        return clean(value)
+        return clean(value) if servers is None else servers.in_texts(clean(value))
+
+    def hide_in(self, value: Any) -> Any:
+        """The texts of an answer (one, or all in it) without what is a copy of such a file."""
+        lines = {a: b for f in (self._all().values() if self.on() else ()) for a, b in f.lines.items()}
+
+        def clean(v: Any) -> Any:
+            if isinstance(v, str):
+                for line in sorted((k for k in lines if k in v), key=len, reverse=True):
+                    v = v.replace(line, lines[line])
+                return v
+            if isinstance(v, dict):
+                return {k: clean(x) for k, x in v.items()}
+            return [clean(x) for x in v] if isinstance(v, (list, tuple)) else v
+
+        return self._without_ours(clean(value))
 
 
 def not_keys(names: Iterable[str], hiding: bool) -> set[str]:

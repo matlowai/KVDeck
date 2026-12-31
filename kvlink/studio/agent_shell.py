@@ -13,7 +13,7 @@ import subprocess
 import time
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
-from kvlink.studio import ordinary_harm, stopping
+from kvlink.studio import ordinary_harm, server_keys, stopping
 from kvlink.studio.key_texts import not_keys, says_nothing
 from kvlink.studio.terminals import NoTerminal, Terminal
 
@@ -239,7 +239,7 @@ def _read(box: CodingToolbox, t: Terminal, me: str, hidden: set[str]) -> str:
     while more := t.since(place)[1]:
         data, place = data + more, place + len(more)
     t.read_at[me] = first + data.rfind(b"\n") + 1
-    text = without_keys(plain(data.decode("utf-8", "replace")), stored_keys())
+    text = server_keys.of_studio(box.kernel).out_of(without_keys(plain(data.decode("utf-8", "replace")), stored_keys()))
     as_person = box.auto_approve_commands and box.may_show is None  # as with a command: it sees what the person sees
     if box.keys is not None:
         box.keys.look()
@@ -361,6 +361,7 @@ def _use(box: CodingToolbox, line: str, key: str, name: str, wait: float, close:
     text = format_head_tail(text, max_chars=3200) if text else nothing
     if in_stash := rescan.get("in_stash"):
         text += f"\n[{in_stash}]"
+    text += box.mark_in(line)
     result = _said(t, state, text, ran=bool(line and not ahead))
     return {**result, "mutated_paths": changed, **({"rescan": rescan} if rescan else {})}
 

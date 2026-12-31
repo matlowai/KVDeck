@@ -353,6 +353,7 @@ class WorkspaceKVTools:
         self._no: set[str] = set()  # files that the person has said no to while this answer is made
         self._yes_to_all = False  # commands of this answer
         self._made_by_commands: set[str] = set()  # what stands there can be a copy of a hidden file
+        self._with_server_keys: set[str] = set()  # files that a command has made and that hold a key of a connected server
         self._output: Optional["HiddenOutput"] = None
         self._sizes: dict[str, int] = {}  # of the files at the last command
         self._printed: list[tuple[str, frozenset[str]]] = []  # outputs that this answer has got, and what was hidden then
@@ -385,6 +386,25 @@ class WorkspaceKVTools:
 
             self._rules = GuardrailsEngine(self.workspace_root)
         return self._rules
+
+    def server_keys(self) -> Any:
+        """The keys of connected servers (`studio.server_keys`), to take them out of what a model reads."""
+        from kvlink.studio.server_keys import of_chat  # here, to keep the import of this module light
+
+        return of_chat(self.rules, self._mcp_registry)
+
+    def _mark_in(self, text: str) -> dict[str, str]:
+        """What is said when our mark went into a file or a command: there it is no key."""
+        from kvlink.studio.key_texts import MARK_WRITTEN, NOT_SHOWN
+        from kvlink.studio.server_keys import NONE
+
+        return {"note": MARK_WRITTEN} if NOT_SHOWN in text and self.server_keys() != NONE else {}
+
+    def holds_server_key(self, rel_str: str) -> str:
+        """Why no model gets this file, or nothing: a command has copied the key of a connected server into it. The person can load it by its name."""
+        if rel_str not in self._with_server_keys or rel_str in self.named or not self.rules.switches.on("hide_secret_files"):
+            return ""
+        return f"{shown_name(rel_str)} is not loaded: it holds a key of a connected server. A command shows the rest of it."
 
     def may_load(self, path: str, *, person: bool = False) -> bool:
         """Whether a model may see this file, or with `person` whether it may be loaded because the person names it."""
@@ -496,6 +516,8 @@ class WorkspaceKVTools:
         if not self.may_load(raw, person=person or rel_str in self.named):
             name = os.path.relpath(os.path.normpath(self.workspace_root / raw), self.workspace_root)  # not where a link leads
             raise FileHidden(f"{shown_name(name)} is not loaded: {self.why_not(raw)}" if person else f"Workspace file not found: {shown_name(name)}")
+        if not person and (why := self.holds_server_key(rel_str)):
+            raise WorkspaceSecurityError(why)
         return rel_str, candidate
 
     def read(
@@ -601,6 +623,10 @@ class WorkspaceKVTools:
         `whole`: the model has written all of it."""
         from kvlink.studio.line_ends import as_before, text_of
 
+        from kvlink.studio.key_texts import NOT_SHOWN
+
+        if old is not None and NOT_SHOWN in text and NOT_SHOWN not in (now := text_of(old)) and self.server_keys().out_of(now) != now:
+            raise ValueError(f"In your text stands {NOT_SHOWN} in the place of a key that you were not shown. Writing it would lose the key. Change other places with edit.")
         data = as_before(old, text)
         knows = whole or old is not None and self._knows(rel_str, old)
         try:
@@ -636,6 +662,7 @@ class WorkspaceKVTools:
             "path": rel_str,
             "bytes": size,
             **({"created": True} if old is None else {}),
+            **self._mark_in(content),
             "kv_patched": bool(sync_kv),
             "kv": kv_info,
         }
@@ -692,6 +719,7 @@ class WorkspaceKVTools:
             "tool": "edit",
             "path": rel_str,
             "replaced": 1,
+            **self._mark_in(new_text),
             "kv_patched": bool(sync_kv),
             "kv": kv_info,
         }
@@ -1240,6 +1268,7 @@ class WorkspaceKVTools:
         created_files: list[str] = []
         deleted_files: list[str] = []
         not_loaded: list[str] = []
+        of_servers = self.server_keys()
         for rel in all_rels:
             old_st = before_stats.get(rel)
             new_st = after_stats.get(rel)
@@ -1270,6 +1299,12 @@ class WorkspaceKVTools:
                 continue
             text = raw_bytes.decode("utf-8", errors="replace")
             self._touched_files.add(rel)
+            self._with_server_keys.discard(rel)
+            if old_st is None and of_servers.out_of(text) != text:
+                self._with_server_keys.add(rel)
+                if why := self.holds_server_key(rel):
+                    not_loaded.append(why)
+                    continue
             try:
                 (self._on_mount_file if old_st is None else self._on_patch_file)(rel, text)
             except FileNotLoaded as exc:  # what the command printed must not get lost
@@ -1303,6 +1338,7 @@ class WorkspaceKVTools:
             "refreshed_files": refreshed_files,
             "created_files": created_files,
             "deleted_files": deleted_files,
+            **self._mark_in(command),
         }
         if before_stats.end is not None or after_stats.end is not None:
             res_out["not_watched"] = ("This folder has too many files to watch all of them: a new or changed file among those "
@@ -1349,6 +1385,8 @@ class WorkspaceKVTools:
         the person is asked. A yes holds for these files and this talk."""
         from kvlink.studio.hidden_output import LEFT_OUT, CommandFiles, ends, ends_without, files_shown
 
+        of_servers = self.server_keys()
+        stdout, stderr = of_servers.out_of(stdout), of_servers.out_of(stderr)
         self._sizes = {rel: st[1] for rel, st in stats.items() if st is not None}
         hidden = hidden - self.given
         files = CommandFiles(self.workspace_root, self.rules, lambda rel: rel in self.given or self.may_refresh(rel), _BASH_SCAN_SKIP_DIRS, sorted(hidden))
@@ -1461,11 +1499,13 @@ class WorkspaceKVTools:
                 "error": "No MCPToolExpertRegistry configured",
             }
         gate_fn = self._on_before_mcp_call if check_gate else None
-        return self._mcp_registry.call_tool(
+        keys = self.server_keys()
+        return keys.in_texts(self._mcp_registry.call_tool(
             server,
             tool,
             arguments=arguments,
             gate_fn=gate_fn,
             max_output_chars=max_output_chars,
             timeout=timeout,
-        )
+            clean=keys.out_of,
+        ))

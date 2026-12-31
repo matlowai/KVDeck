@@ -4,6 +4,21 @@ The short list, newest first. For everything else there is the [commit log](http
 
 ## December 31, 2026
 
+- **The keys of your connected servers no longer reach a model by a detour.** KVDeck keeps your MCP servers with their headers and keys in a file in your home folder (`~/.local/state/kvlink`). KVDeck asks before a command that names this folder. But an ordinary search through the folder above it, such as `grep -rn Authorization ~/.local/state`, printed the keys to the model without a question.
+  - Now KVDeck takes the keys that it recognises out of what a model reads, and a note in brackets says so in their place: in the output of commands and terminals, in the results of connected tools and extensions, in what a server says when it fails, and in files into which a command has copied them. That holds for the coding agent, the chat of the page, `kvdeck chat`, and for other agents that work through KVDeck and their helpers. The files themselves stay as they are. The page no longer gets the keys in a server's command and address either.
+  - What counts as a key: headers and settings (`env`) that are called one or look like one, words of the command such as `--api-key ...`, passwords in an address or a connection string, and a long random part of an address. `true`, `8080`, a user's name, a path, `${GITHUB_TOKEN}` or `not-needed` stay. A password made of ordinary words goes only where its name stands before it. `admin`, `root`, `test`, `postgres` and a password that is the same as the user's name stay everywhere.
+  - No new question. It hangs on the setting "Hide files with passwords ... and the keys of connected servers from models" (`hide_secret_files`).
+  - If a model writes the note into a file or a command as if it were the key, KVDeck tells it that this is no key. Over a file that has the key its own tools do not write it.
+  - Not covered:
+    - A program that cuts a key into pieces or writes it in another way: base64, or colours in the middle of it (`grep --color=always`).
+    - A key without a telling name, such as `-k abc-12`.
+    - A server that you have removed: its key is no longer known, and an old copy shows it.
+    - What a server writes in the names and descriptions of its tools.
+    - A file of your own project that holds the same key: the coding agent and the chat read it as it stands, as before, until a command changes it. Other agents through KVDeck do not get the key from it.
+    - An old copy in your project, if Undo no longer knows the command that made it and KVDeck was started anew since.
+    - In `kvdeck chat` a file that a command writes over; a new one is noticed.
+    - The settings of other programs, such as Claude Code, and other agents where they read your disk with tools of their own.
+  - If a model has read a key before this update: with a local model it did not leave your computer by that, but it stands in the conversation. If it was a cloud model or another agent, make a new key.
 - **Connected MCP servers work, and ask once and not each time.** You connect them on the older page (`/`, tab MCP, "External MCP Client Servers").
   - **One question, and your answer is kept.** What a server marks as reading runs. Any other tool asks the first time: no, yes this time, yes from now on for this tool, or yes from now on for all tools of this server; another one that you have set to "Ask each time" goes on asking. Until now each call asked, in the chat of the page twice, and no button could end that. The same choice stands beside each server and each of its tools, so you can make it beforehand. A server that marks nothing asks once for its reading tools too.
   - What you had chosen stays: `auto` now really runs without asking, `confirm` asks each time, `deny` is off. If your rules file holds the question before each connected tool only because KVDeck wrote it there, it has no effect any more; what you wrote there yourself holds, and the card says so.

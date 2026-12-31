@@ -60,7 +60,7 @@ KVDeck Studio mirrors its unified tool table directly onto the browser's native 
 
 ## 4. Settings & Provenance Reference
 
-**What models get to see (Settings, General):** four switches, for this project or for all: hide files with passwords from models (on at first), hide passwords and keys from your other agents (on), leave files that Git ignores out of the lists and searches of models (off), list every kind of text file for models (off). In the terminal: `/settings`. Only the person turns them.
+**What models get to see (Settings, General):** four switches, for this project or for all: hide files with passwords from models, and the keys of connected servers that KVDeck recognises (on at first), hide passwords and keys from your other agents (on), leave files that Git ignores out of the lists and searches of models (off), list every kind of text file for models (off). In the terminal: `/settings`. Only the person turns them.
 
 | Control | Range / Values | Provenance & Enforcement |
 | :--- | :--- | :--- |

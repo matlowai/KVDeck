@@ -47,10 +47,10 @@ from kvlink.studio.edit_miss import edit_miss
 from kvlink.studio.git_reading import git_may_change, git_state
 from kvlink.studio.guardrails import AccessDeniedByGuardrail, is_no_file
 from kvlink.studio.hidden_output import LEFT_OUT, ends, ends_without
-from kvlink.studio.key_texts import KeyTexts, not_keys
+from kvlink.studio.key_texts import MARK_WRITTEN, NOT_SHOWN, KeyTexts, not_keys
 from kvlink.studio.line_ends import plain
 from kvlink.studio.mcp_connector import stored_keys, without_keys
-from kvlink.studio import asked_tests, edit_notes, found_lines, git_source, last_step, ordinary_harm, round_notes, stopping, undo_marks
+from kvlink.studio import asked_tests, edit_notes, found_lines, git_source, last_step, ordinary_harm, round_notes, server_keys, stopping, undo_marks
 from kvlink.studio.runs_later import WHY
 from kvlink.studio.second_try import IN_A_SECOND_TRY, RunLog, _mark
 from kvlink.studio.stashes import Stashes
@@ -1017,6 +1017,7 @@ class CodingToolbox:
         root = str(self.workspace_root)
         names, too_large = walk_names(root, _SCAN_SKIP_DIRS, SEARCH_LIMIT, source=git_source.source_in_built(root))
         ignored = self.kernel.left_out_for_models(sub)
+        of_servers, by_commands = server_keys.of_studio(self.kernel), self.kernel.by_commands()
         for rel in sorted(names):
             if sub and not (rel == sub or rel.startswith(sub + "/")) or git_safe.is_ignored(rel, ignored):
                 continue
@@ -1039,6 +1040,8 @@ class CodingToolbox:
                 except CutUnclear:
                     waiting.append(rel)
                     continue
+            elif self.kernel.may_hold_server_keys(rel, by_commands):
+                text = of_servers.out_of(text)
             if in_whole is not None and "\r" not in text and not in_whole.search(text):
                 continue
             if found := [(idx, ln) for idx, ln in enumerate(text.splitlines(), start=1) if rx.search(ln)]:
@@ -1252,11 +1255,16 @@ class CodingToolbox:
             note = ALREADY.format(path=shown_name(rel_posix))
             return {"ok": True, "tool": "edit_file", "path": rel_posix, "summary": note, "raw_text": note, "mutated_paths": []}
         cur_hash = _sha256_text(cur_content)
-        seen_whole = not self._changed_by_others(rel_posix, cur_content)
+        shown = self.kernel.without_server_keys(rel_posix, cur_content)  # what the model has of it
+        seen_whole = not self._changed_by_others(rel_posix, shown)
+        if no := self._loses_a_key(rel_posix, new_text):
+            return {"ok": False, "tool": "edit_file", "path": rel_posix, "error": no, "mutated_paths": []}
         count = beside["count"] if beside else cur_content.count(old_text)
         if count == 0:
             self.stale_edit_count += 1
-            said = edit_miss(cur_content, shown_name(rel_posix), old_text, new_text, changed=not seen_whole)
+            said = edit_miss(shown, shown_name(rel_posix), old_text, new_text, changed=not seen_whole)
+            if shown is not cur_content and old_text in shown:
+                said = f"In these lines of {shown_name(rel_posix)} stands a key that you are not shown, so they cannot be found. Leave its line out of old_text."
             if said:
                 error = said
             elif seen_whole and rel_posix in self._knows:  # to read it again would show the same text
@@ -1281,7 +1289,7 @@ class CodingToolbox:
                 "ok": False,
                 "tool": "edit_file",
                 "path": rel_posix,
-                "error": edit_miss(cur_content, shown_name(rel_posix), old_text, new_text)
+                "error": edit_miss(shown, shown_name(rel_posix), old_text, new_text)
                 or f"old_text matched {count} times in {shown_name(rel_posix)}; provide more surrounding lines to make it unique.",
                 "mutated_paths": [],
             }
@@ -1305,6 +1313,7 @@ class CodingToolbox:
             self.log.wrote("edit_file", {"path": rel_posix, "old_text": old_text, "new_text": new_text}, asked=allowed and not self.auto_approve_writes)
         self._edits_made.add(rel_posix, old_text, new_text)
         self.kernel.written_by_agent(rel_posix, updated)
+        cur_content, updated = shown, self.kernel.without_server_keys(rel_posix, updated)
         if beside:  # from here on only what the model may read
             try:
                 updated = plain(self.kernel.text_for_model(rel_posix, actor="agent")[0])
@@ -1316,7 +1325,7 @@ class CodingToolbox:
         self.file_digests[rel_posix] = new_digest
         self.last_read_hashes[rel_posix] = _sha256_text(updated)
         if seen_whole:  # else the rest of the file is still new to the model
-            self._knows[rel_posix] = self.last_read_hashes[rel_posix] if beside else res["content_hash"]
+            self._knows[rel_posix] = self.last_read_hashes[rel_posix] if beside or NOT_SHOWN in updated else res["content_hash"]
         self.mutated_paths_since_last_test.add(rel_posix)
 
         diff_lines = list(
@@ -1332,7 +1341,7 @@ class CodingToolbox:
         diff_txt = "\n".join(diff_lines[:60])
         diff_left = f"\n[Cut here: {len(diff_lines) - 60} more lines of the diff are not shown.]" if len(diff_lines) > 60 else ""
         readable = updated or not beside  # else the person has to decide about a cut first
-        summary = f"Edited {shown_name(rel_posix)}" + (f" ({edit_notes.counts(diff_lines)}).{self._parses(rel_posix, cur_content, updated)}" if readable else "")
+        summary = f"Edited {shown_name(rel_posix)}" + (f" ({edit_notes.counts(diff_lines)}).{self._parses(rel_posix, cur_content, updated)}" if readable else "") + self.mark_in(new_text)
         return {
             "ok": True,
             "tool": "edit_file",
@@ -1349,6 +1358,19 @@ class CodingToolbox:
             "updated_content": updated,
         }
 
+    def _loses_a_key(self, rel_posix: str, new: str) -> str:
+        """Why this text may not be written: in it stands our mark where the file has the key of a connected server."""
+        if NOT_SHOWN in new:
+            with contextlib.suppress(OSError):
+                now = (self.workspace_root / rel_posix).read_text(encoding="utf-8", errors="replace")
+                if NOT_SHOWN not in now and server_keys.of_studio(self.kernel).out_of(now) != now:
+                    return f"In your text stands {NOT_SHOWN} in the place of a key that you were not shown. Writing it would lose the key. Change other places with edit_file."
+        return ""
+
+    def mark_in(self, text: str) -> str:
+        """What is said when our mark went into a file or a command: there it is no key."""
+        return f"\n{MARK_WRITTEN}" if NOT_SHOWN in text and server_keys.of_studio(self.kernel) != server_keys.NONE else ""
+
     def write_file(self, *, path: str, content: str) -> dict[str, Any]:
         from kvlink.studio.kernel import RevisionConflictError
 
@@ -1360,14 +1382,19 @@ class CodingToolbox:
         write_actor = "human" if allowed else self.actor
         if resolved.exists() and self.kernel.has_cut(rel_posix):
             return {"ok": False, "tool": "write_file", "path": rel_posix, "error": self.kernel.CUT_WHOLE, "mutated_paths": []}
+        if no := self._loses_a_key(rel_posix, content):
+            return {"ok": False, "tool": "write_file", "path": rel_posix, "error": no, "mutated_paths": []}
         text = self._text_now(rel_posix)
         if text is not None and self._changed_by_others(rel_posix, text):
             return self._read_it_again(rel_posix)
         prev_content = None if text is None else plain(text)
         prev_digest = compute_file_digest(rel_posix, prev_content) if prev_content is not None else None
+        on_disk = prev_content
+        if prev_content is not None and NOT_SHOWN in prev_content:  # the model has it without a key, and KVDeck compares with what stands there
+            on_disk = plain(resolved.read_bytes().decode("utf-8", errors="replace"))
         expected_hash = (
-            _sha256_text(prev_content)
-            if prev_content is not None
+            _sha256_text(on_disk)
+            if on_disk is not None
             else ""
         )
         self.kernel.agent_runs.ran_on.before_write(rel_posix, self.run)
@@ -1399,7 +1426,7 @@ class CodingToolbox:
         self.mutated_paths_since_last_test.add(rel_posix)
         lines = len(content.splitlines())
         size = f"new, {lines} lines" if prev_content is None else f"{lines} lines, before that {len(prev_content.splitlines())}"
-        summary = f"Wrote {shown_name(rel_posix)} ({size}).{self._parses(rel_posix, prev_content, content)}"
+        summary = f"Wrote {shown_name(rel_posix)} ({size}).{self._parses(rel_posix, prev_content, content)}{self.mark_in(content)}"
         return {
             "ok": True,
             "tool": "write_file",
@@ -1451,17 +1478,23 @@ class CodingToolbox:
             rescan = self._sync_external_mutations(before.snap, after, before.loaded, by, theirs)
         if before.meanwhile:
             rescan.update(meanwhile=before.meanwhile["changed"], notices=[*before.meanwhile["notices"], *rescan["notices"]])
+        again = []
         for f in before.known - theirs:  # its own doing. Not what the person did before the command changed the file too, nor what came after the look at the folder
             text, state = self._text_now(f), self._state_of(f)
             if text is not None and ((f in before.snap or f in after) and after.get(f) != (state and state[:2]) or f in own and self._not_known(f, own[f][0])):
                 continue
             self._knows[f] = "" if text is None else _sha256_text(text)
+            again += [] if text is None else [f]
         with self.kernel.agent_runs.ran_on.notes:
             newer = self.kernel.saved_since(before.saved).union(before.writes.files)
             steps = {f: e for f, e in before.steps.items() if f not in newer and (self.run is None or e.get("run") == self.run.id)
                      and (f not in before.logs or grew(self.workspace_root / f, self._texts.get(f)))}
             self.kernel.agent_runs.note_command(
                 command, self._texts, before.snap, after, before.began, steps, newer - own.keys(), self.run, before.git is not False and before.git != git_state(self.workspace_root), own, before.writes.names, before.writes.found)
+        if server_keys.of_studio(self.kernel) != server_keys.NONE:  # as the work of a command these go to the model without the keys from here on. Looked at now, for Undo forgets a command
+            for f in {*again, *rescan["created"], *(c["path"] for c in rescan["changed"])}:
+                if NOT_SHOWN in (text := self._text_now(f) or "") and f in again:
+                    self._knows[f] = _sha256_text(text)
         told = [in_stash]
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):  # Git is slow or broken: what the command itself said counts more
             changed = {f for f in {*before.snap, *after} - theirs if before.snap.get(f) != after.get(f)}  # also pictures: `rescan` has only files with text
@@ -1541,7 +1574,7 @@ class CodingToolbox:
         proc: Optional[subprocess.Popen[str]] = None
         guard: Optional[subprocess.Popen[bytes]] = None
         shell: Optional[CommandOver] = None
-        keys = stored_keys()
+        keys, of_servers = stored_keys(), server_keys.of_studio(self.kernel)
         watch = whose_code.Watch(cmd_str)
         try:
             proc = subprocess.Popen(
@@ -1636,7 +1669,8 @@ class CodingToolbox:
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         keys = {*keys, *stored_keys()}
-        stdout_txt, stderr_txt = without_keys(stdout_txt, keys), without_keys(stderr_txt, keys)
+        of_servers = of_servers.and_(server_keys.of_studio(self.kernel))
+        stdout_txt, stderr_txt = (of_servers.out_of(without_keys(text, keys)) for text in (stdout_txt, stderr_txt))
         if yes := self.kernel.agent_runs.read_by_yes(self.run):  # asked for only now: the rules can have changed while it ran
             allowed = {*(allowed or ()), *yes}
         checked = covered or allowed is not None or self.may_show is not None
@@ -1706,6 +1740,7 @@ class CodingToolbox:
         if rescan["notices"]:
             combined_out.append("WORKSPACE MUTATION NOTICES:\n" + "\n".join(rescan["notices"]))
         status = f"{codes.shown} elapsed={elapsed_ms:.1f}ms" + ("" if not timed_out else f" [{ENDED_FOR_THE_ANSWER}]" if cut_short else f" [{ended_after(wait_s, named)}]")
+        status += self.mark_in(cmd_str)
         status += f"\n[{rescan['in_stash']}]" if rescan["in_stash"] else ""  # beside the exit line, which stays when a long output is cut
         raw_out = (
             f"$ {cmd_str}\n{status}"

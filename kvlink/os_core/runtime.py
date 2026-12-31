@@ -1517,6 +1517,8 @@ class KVOSRuntime:
         base = rel_path.split("::", 1)[0]
         if not self.tools.may_refresh(base):
             raise FileNotLoaded(base, WorkspaceSecurityError(self.tools.why_not(base)), alone=True)
+        if why := self.tools.holds_server_key(base):
+            raise FileNotLoaded(base, WorkspaceSecurityError(why.partition(": ")[2]), alone=True)
 
     def _without_cuts(self, rel_path: str, content: str) -> str:
         """The text to load. Of a file with a cut always what is on disk, whether `content` is the whole file or already cut.

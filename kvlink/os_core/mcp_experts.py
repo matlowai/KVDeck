@@ -1264,6 +1264,7 @@ class MCPToolExpertRegistry:
         *,
         gate_fn: Optional[Callable[[dict[str, Any]], Any]] = None,
         max_output_chars: int = 4800,
+        clean: Callable[[str], str] = lambda text: text,
         timeout: float = 20.0,
     ) -> dict[str, Any]:
         """Execute a discovered MCP tool with veto-gate check, 3x doom_loop guard, schema validation, clipping & telemetry."""
@@ -1456,6 +1457,7 @@ class MCPToolExpertRegistry:
             raw_text = str(raw_result)
             err_msg = None
 
+        raw_text = clean(raw_text)  # before the cut, which could leave half a key
         clipped_text = clip_head_tail(raw_text, max_chars=max(256, int(max_output_chars)))
         was_clipped = len(clipped_text) < len(raw_text)
 
@@ -1484,6 +1486,11 @@ class MCPToolExpertRegistry:
     # Inspection, Experts Listing & T0 Token Savings Telemetry
     # ------------------------------------------------------------------
 
+    def entries(self) -> list[dict[str, Any]]:
+        """How the servers are reached, with their keys, for `server_keys`. Never for a page or a model."""
+        with self._lock:
+            return [{k: s.get(k) for k in ("headers", "env", "url", "command")} for s in self._servers.values()]
+
     def list_servers(self) -> list[dict[str, Any]]:
         with self._lock:
             out: list[dict[str, Any]] = []
@@ -1495,6 +1502,7 @@ class MCPToolExpertRegistry:
                 if "headers" in srv:
                     srv["header_keys"] = sorted(srv["headers"].keys())
                     del srv["headers"]
+                srv["env_keys"] = sorted(srv.pop("env", None) or {})  # as with the headers: never what stands in them
                 out.append(srv)
             return out
 

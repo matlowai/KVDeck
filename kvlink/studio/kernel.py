@@ -120,7 +120,7 @@ from kvlink.studio.config_registry import RuntimeConfigStore, build_flare_cli_ar
 from kvlink.studio.catalog import QueryPlanError, StudioCatalog, parse_kql_to_plan
 from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
-from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, by_hand, cut_answers, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, part_ids, renames, second_reader, second_try, stopping, thoughts, told_of_undo, undo_marks
+from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, by_hand, cut_answers, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, part_ids, renames, second_reader, second_try, server_keys, stopping, thoughts, told_of_undo, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
 from kvlink.studio.read_ahead import SETTING as SETTING_READ_AHEAD, ReadAhead
 from kvlink.studio.thought_sums import Sums
@@ -821,6 +821,7 @@ class StudioKernel:
         self.last_bus_mutation: Optional[dict[str, Any]] = None
         # P0.3: Honest stale-bleed evaluation telemetry (None/unmeasured until actually evaluated)
         self._stale_bleed_eval: Optional[dict[str, Any]] = None
+        self._held_server_keys: set[str] = set()  # files of commands in which one was found (`without_server_keys`)
         self._looked_at: dict[str, Any] = {}  # loaded file -> its time, size and number at the last look, and the bricks of then
         self._away: dict[str, list[tuple[dict[str, Any], list[str]]]] = {}  # file that is not on disk now -> its bricks, each with what stood behind it
         self._whose_text: list[str] = []  # files that got another text while an agent was at work (`_not_by_an_agent`)
@@ -5585,7 +5586,25 @@ class StudioKernel:
 
         Raises CutUnclear when a cut in it does not fit any more. Then the file is not loaded and the person is asked.
         """
-        return self._after_cuts(self._cut_path(rel_posix), text).text
+        return self.without_server_keys(rel_posix, self._after_cuts(self._cut_path(rel_posix), text).text)
+
+    def by_commands(self) -> set[str]:
+        """The files that commands of agents have made or changed, as Undo knows them."""
+        return {f for e in list(self.undo_stack) if not e["reverted"] for f in e["revert"].get("command") or ()}
+
+    def may_hold_server_keys(self, rel_posix: str, by_commands: Optional[set[str]] = None) -> bool:
+        from kvlink.studio.coding_tools import _SCAN_SKIP_DIRS
+
+        return not _SCAN_SKIP_DIRS.isdisjoint(rel_posix.split("/")[:-1]) or rel_posix in self._held_server_keys or rel_posix in (self.by_commands() if by_commands is None else by_commands)
+
+    def without_server_keys(self, rel_posix: str, text: str) -> str:
+        """What a command printed into a file is still what it printed: such a file goes to models without the keys of connected servers. So does one in a folder
+        such as `build` or `node_modules`, where nobody looks who has written it. Any other that the person or the agent itself has written stays as it is."""
+        if not self.may_hold_server_keys(rel_posix):
+            return text
+        if (shown := server_keys.of_studio(self).out_of(text)) != text:
+            self._held_server_keys.add(rel_posix)  # Undo forgets a command after so many steps
+        return shown
 
     def index_file(self, rel_posix: str, content: str) -> dict[str, Any]:
         """The file in the graph, with its headings, names and imports as far as a model may read them."""
