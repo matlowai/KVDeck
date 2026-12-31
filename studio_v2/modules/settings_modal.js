@@ -125,6 +125,7 @@ export function createSettingsModalController({
       <div id="set-first-place-row" class="setting-row" hidden></div>
       <div id="set-loop-breaker-mode-row" class="setting-row" hidden></div>
       <div id="set-keep-thinking-row" class="setting-row" hidden></div>
+      <div id="set-read-ahead-row" class="setting-row" hidden></div>
       <div id="set-sampling" class="subcard" hidden></div>
       <div id="set-switches" class="subcard" hidden></div>
 
@@ -210,6 +211,7 @@ export function createSettingsModalController({
     renderChoiceRow(host.querySelector("#set-first-place-row"), "first_place");
     renderChoiceRow(host.querySelector("#set-loop-breaker-mode-row"), "loop_breaker_mode");
     renderChoiceRow(host.querySelector("#set-keep-thinking-row"), "keep_thinking");
+    renderChoiceRow(host.querySelector("#set-read-ahead-row"), "read_ahead");
 
     host.querySelectorAll("[data-pick-layout]").forEach((btn) => {
       btn.addEventListener("click", () => {

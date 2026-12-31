@@ -39,7 +39,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, NamedTuple, Optional, Protocol, Sequence, runtime_checkable
 
 from kvlink import host_memory, kept_start, whose_code
 from kvlink.model_settings import CODING, DIRECT, OWN_KEYS, THINKING, claude_takes, least_thinking, sampling_for
@@ -3854,6 +3854,24 @@ _KEEP_OTHER_PROMPTS = ("sglang", "vllm", "llamacpp")
 _TAKE_THINKING = {"vllm": "reasoning_content", "sglang": "reasoning_content", **dict.fromkeys(_LLAMA_SERVER, "reasoning_content"), "library": "reasoning"}  # "library": Ollama
 
 
+class Place(NamedTuple):
+    """One of the places at which llama.cpp's server answers (`/slots`)."""
+
+    at_work: bool
+    tokens: Optional[int]  # of the text that it was asked, and how many of them it had ready. None: it does not say
+    found: Optional[int]
+
+
+def _beginning(messages: list[dict[str, Any]], letters: int) -> Optional[list[dict[str, Any]]]:
+    """The first so many letters of a request, cut in a message of the person: after one of the model some servers want nothing cut. None: that is all of it."""
+    for i, m in enumerate(messages):
+        said = str(m.get("content") or "")
+        if m.get("role") == "user" and len(said) > letters:
+            return [*messages[:i], {**m, "content": said[: max(1, letters)]}]
+        letters = max(0, letters - len(said))
+    return None
+
+
 class OpenAIFallbackAdapter:
     """Standard OpenAI-compatible prompt-assembly adapter with delimited `sl_{brick_id}_` keys."""
 
@@ -4332,6 +4350,22 @@ class OpenAIFallbackAdapter:
         except Exception:
             return None
 
+    def places(self) -> Optional[list[Place]]:
+        """What llama.cpp's server is doing just now. None: this one does not say it (another server, or it was started with `--no-slots`)."""
+        if not self.looks_only_at_the_question:
+            return None
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        try:
+            with self._open(urllib.request.Request(f"{self.base_url}/slots", headers=headers), timeout=2.5) as resp:
+                rows = json.loads(resp.read().decode("utf-8"))
+        except TimeoutError:  # it answers this between two batches, so it is at work
+            return [Place(True, None, None)]
+        except Exception as exc:
+            return [Place(True, None, None)] if isinstance(getattr(exc, "reason", None), TimeoutError) else None
+        number = lambda v: v if isinstance(v, int) else None  # noqa: E731
+        return [Place(bool(r["is_processing"]), number(r.get("n_prompt_tokens")), number(r.get("n_prompt_tokens_cache")))
+                for r in (rows if isinstance(rows, list) else ()) if isinstance(r, dict) and "is_processing" in r] or None
+
     def _note_sizes(self, listed: Any) -> None:
         """How much each model takes, from the list of a server. One address can serve several."""
         items = [i for i in (listed.get("data") or [] if isinstance(listed, dict) else []) if isinstance(i, dict)]
@@ -4447,8 +4481,10 @@ class OpenAIFallbackAdapter:
         own_sampling: Optional[Callable[[str], Mapping[str, Any]]] = None,
         quick: bool = False,
         can_shorten: bool = False,
+        upto: Optional[int] = None,
     ) -> Iterator[dict[str, Any]]:
-        """`can_shorten`: whoever asks can leave files out and ask again. Then a small model is not left with a few words for its answer."""
+        """`can_shorten`: whoever asks can leave files out and ask again. Then a small model is not left with a few words for its answer.
+        `upto`: only so many letters of the request, to have them read (`read_ahead`). If it has no more, nothing is asked, and the one event says so."""
         payload = self.build_completion_payload(
             model_id=model_id,
             messages=messages,
@@ -4462,6 +4498,11 @@ class OpenAIFallbackAdapter:
             own_sampling=own_sampling,
             quick=quick,
         )
+        if upto is not None:
+            if (first := _beginning(payload["messages"], upto)) is None:
+                yield {"type": "all_of_it"}
+                return
+            payload["messages"] = first
         # Context-fit max_tokens dynamically against server max_model_len (zero artificial sandbagging;
         # P0.12 standing order: preserves >= 65536 floor across context-fit and HTTP-retry adjustments).
         srv_ctx = self._resolve_max_model_len(payload["model"])

@@ -93,9 +93,11 @@ def as_told(kernel: Any, turns: Sequence[Mapping[str, Any]], view: Any, thread_i
             [f for f in files if kernel.is_path_visible_in_view(f, view)]
             for files in note(known[key], now, here, f"{turn.get('user')}\n{turn.get('assistant')}")
         ) if known[key] and turn.get("assistant") else ([], [])
-        words = [f"{_named(changed)} changed"] * bool(changed) + [f"{_named(gone)} is no longer in front of you"] * bool(gone)
+        words = [f"This answer is old: {_named(changed)} changed after it. Where a changed file is loaded, that text is the current one."] * bool(changed)
+        if gone:
+            words.append(f"Since this answer, {_named(gone)} is no longer in front of you. The answer was given from the text of that time.")
         if words:
-            line = f"[Since this answer, {', and '.join(words)}. It was given from the text of that time.]"
+            line = f"[{' '.join(words)}]"
             turn = {**turn, "assistant": f"{str(turn['assistant']).rstrip()}\n{line}"}
         out.append(turn)
     return out

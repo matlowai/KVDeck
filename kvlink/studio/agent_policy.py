@@ -43,16 +43,14 @@ from kvlink.refused_call import MOST_REFUSALS, for_the_model, for_the_person
 from kvlink.shown_name import shown_name, with_shown_names
 from kvlink.studio.adapters import (
     HeliosAdapter,
-    CloudAdapter,
     DEFAULT_THINKING_MAX_TOKENS,
     MIN_THINKING_MAX_TOKENS,
-    OpenRouterAdapter,
     extract_cached_tokens,
     came_without_state,
     select_compose_mode_for_k,
     takes_kept_at,
 )
-from kvlink.studio import after_edit, asked_file, other_name, take_back
+from kvlink.studio import after_edit, asked_file, read_ahead, take_back
 from kvlink.studio.agent_room import FEW_CHARS, Room, as_file, sure
 from kvlink.studio.cloud_models import BrokeOff, shown_address
 from kvlink.studio.cut_note import cut_at_line, read_window
@@ -2257,6 +2255,9 @@ class KVOSPolicy:
         if not self.session_tail:
             same = [tool_proto_block, mem_table_block, join_table_block]
             kept_at = [len("\n\n".join(s for s in same if s)) + 2]  # the next task begins there, over the same files
+            thought = [t for t in self.round_trace[:self._capsules] if getattr(t, "kind", "") == "thought"]
+            if not asked_block and sum(map(estimate_tokens, thought)) >= kept_start.WORTH_KEEPING:  # and there in the same conversation, behind all that it brings along
+                kept_at += filter(None, [kept_start.last_line("\n\n".join(s for s in (*same, earlier_block) if s))])
             steps = self.round_trace[self._capsules:][-10:]
             sections = [
                 *same,
@@ -2947,28 +2948,28 @@ class CodingAgentRunner:
             stream_kwargs["loop_breaker_mode"] = self.loop_breaker_mode
         return stream_kwargs
 
-    def next_question(self) -> Optional[tuple[int, Callable[[Any, str], Iterator[dict[str, Any]]]]]:
-        """What the next question would begin with, as far as it does not depend on it: (tokens, a call that sends it with this end on a line of
-        `SecondReader`). None if there is nothing worth reading ahead. No file is stored, moved or loaded for it."""
+    def next_question(self, earlier: Sequence[Mapping[str, Any]] = ()) -> Optional[read_ahead.Begins]:
+        """What the next question would begin with, as far as it does not depend on it. None if there is nothing worth reading ahead. No file is
+        stored, moved or loaded for it. `earlier`: the answers so far, if what the model thought for them is to be read too."""
         if not isinstance(self.policy, KVOSPolicy):
             return None
-        since, view = self.kernel.texts_so_far(), self.kernel.model_view(self.thread_id)
+        since, view, adapter = self.kernel.texts_so_far(), self.kernel.model_view(self.thread_id), self.kernel.adapter
         if view.horizon_rank is not None or view.strip_summaries:
             return None  # for such a conversation joining would store files anew, also on a full card
-        self.policy.start_request("")
-        req = self.policy.compose(self.kernel.sync_kv(view=view, skip_mount=True, picture=False, system_prompt=self.policy._own_front))
-        text = kept_start.one_message(req.messages) if req.brick_ids and req.kept_at else None
-        if text is None or estimate_tokens(text[:req.kept_at[0]]) < kept_start.WORTH_KEEPING:
+        self.policy.start_request("", earlier)
+        req = self.policy.compose(self.kernel.sync_kv(view=view, skip_mount=getattr(adapter, "supports_brick_ids", False), picture=False, system_prompt=self.policy._own_front))
+        text = kept_start.one_message(req.messages) if req.kept_at and (req.brick_ids or earlier and not isinstance(adapter, HeliosAdapter)) else None
+        if text is None or estimate_tokens(text[:req.kept_at[-1]]) < kept_start.WORTH_KEEPING:
             return None
-        system, same = req.messages[0], text[:req.kept_at[0]]
+        system, same = req.messages[0], text[:req.kept_at[-1]]
         kwargs = self._to_send(req, self.n_ctx - (req.prompt_tokens if self.policy.room is None else req.safe_tokens))
-        files = req.files | self.kernel.files_joined(view, req.joined)
+        files = req.files | self.kernel.files_joined(view, req.joined) | (self.behind if earlier else set())
 
-        def send(line: Any, end: str) -> Iterator[dict[str, Any]]:
+        def send(line: Any, end: str, upto: Optional[int] = None) -> Iterator[dict[str, Any]]:
             kwargs["messages"] = [system, {"role": "user", "content": same + end}]
-            return self.kernel.send_to_model(self.kernel.adapter, view, files, req.joined, since=since, line=line, **kwargs)
+            return self.kernel.send_to_model(adapter, view, files, req.joined, since=since, **({} if line is None else {"line": line}), **({} if upto is None else {"upto": upto}), **kwargs)
 
-        return req.prompt_tokens, send
+        return read_ahead.Begins(req.prompt_tokens, send, same, len(same), len(req.kept_at), (self.model_id, *(req.brick_ids or ())))
 
     def abort(self) -> None:
         """Request clean cancellation of the active coding agent loop."""
@@ -3029,8 +3030,7 @@ class CodingAgentRunner:
 
     def _costs_nothing(self) -> bool:
         """Whether a request more is only a second of the person's own server. A paid one gets a word instead (`_meant_or_not`), as before."""
-        adapter = self.kernel.adapter
-        return not isinstance(adapter, (CloudAdapter, OpenRouterAdapter)) and other_name.of_their_own(urllib.parse.urlsplit(str(getattr(adapter, "base_url", ""))).hostname or "localhost")
+        return read_ahead.costs_nothing(self.kernel.adapter)
 
     def _how_to_call(self) -> str:
         if getattr(self.policy, "_use_native_tools", False):

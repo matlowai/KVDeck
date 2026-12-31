@@ -122,7 +122,7 @@ from kvlink.model_settings import CODING, OWN_KEYS, sampling_for
 from kvlink.studio.adapters import takes_own_sampling
 from kvlink.studio import after_edit, agent_runs, asked, asked_file, at_once, by_hand, cut_answers, full_card, idle_work, kept_texts, line_ends, load_here, loading, local_work, mailbox, old_answers, part_ids, renames, second_reader, second_try, stopping, thoughts, told_of_undo, undo_marks
 from kvlink.studio.kept import Kept, still_elsewhere
-from kvlink.studio.read_ahead import ReadAhead
+from kvlink.studio.read_ahead import SETTING as SETTING_READ_AHEAD, ReadAhead
 from kvlink.studio.thought_sums import Sums
 from kvlink.studio.printed_lines import IN_RECEIPT, PREFIX as PRINTED, PrintedLines
 from kvlink.studio.on_card import OnCard
@@ -2689,6 +2689,13 @@ class StudioKernel:
         """The longest time for one request to the coding agent, as the person has set it. None: there is no limit."""
         return self.config_store.get("agent_minutes") * 60.0 or None
 
+    def earlier_for_agent(self, runner: CodingAgentRunner, turns: Sequence[Mapping[str, Any]], message: str) -> tuple[list[Mapping[str, Any]], str]:
+        """The earlier answers of its conversation as they may go along now, with what the model thought for them, and what the person has to hear of it."""
+        view = self.model_view(runner.thread_id)
+        turns, runner.behind, line = old_answers.without_hidden(self, old_answers.with_files(self, turns), view)
+        reader = thoughts.for_model(self, self.adapter, runner.thinker, as_text=runner.mode == "kv_os") if runner.names_its_window else None
+        return thoughts.with_thinking(self, turns, view, reader, lambda: cut_answers.typed_in([*turns, {"user": message}])), line
+
     def run_coding_agent_turn(
         self,
         message: str,
@@ -2773,10 +2780,7 @@ class StudioKernel:
             project_notes=project_notes,
         )
         runner = make_runner()
-        prior_turns, runner.behind, left_out_line = old_answers.without_hidden(self, old_answers.with_files(self, prior_turns), self.model_view(tid))
-        prior_turns = thoughts.with_thinking(
-            self, prior_turns, self.model_view(tid), thoughts.for_model(self, self.adapter, runner.thinker, as_text=eff_mode == "kv_os") if runner.names_its_window else None,
-            lambda: cut_answers.typed_in([*prior_turns, {"user": message}]))
+        prior_turns, left_out_line = self.earlier_for_agent(runner, prior_turns, message)
         self._rests_on_now[tid] = runner.behind
         runner.toolbox.run = self.agent_runs.begin(str(tid or ""))
         runner.toolbox.run.gate = gate
@@ -2986,7 +2990,7 @@ class StudioKernel:
                 raise broken
             self.thought_sums.answered()
             if eff_mode == "kv_os":
-                self.read_ahead.answered(make_runner)
+                self.read_ahead.answered(str(tid), make_runner, by_person=gate is None)
             if self._to_store:  # the run was the row of changes, and it is over: nothing to wait for, and the next question finds the files stored
                 self._arm_front_refresh(0.0)
             if deferred_done_payload is not None:
@@ -3450,6 +3454,8 @@ class StudioKernel:
         self._sync_reflection_monitors(vals)
         self._sync_gateway_config(vals)
         self._follow_saves()
+        if vals[SETTING_READ_AHEAD] == "off":
+            self.read_ahead.stop()
         if "keep_taken_out" in updated_keys:
             self.kept.look()
         self.record.follow()
@@ -8714,22 +8720,29 @@ class StudioKernel:
             if not getattr(self._doing, "idle", False):
                 self._quiet_since = time.monotonic()
             if delay is None:
-                behind = self._behind_old_lines()
-                # Behind pieces those that wait come after these, see `repair_from_the_front`
-                waiting = [] if behind and self._on_pieces else self._front_waiting
-                delays = [max(self.on_save.quiet(bf.REPAIR_SECONDS, bf.REPAIR_SECONDS), min(map(self._rest_left, waiting)))] if waiting else []
-                if behind:  # also when others wait: those may rest for minutes
-                    delays.append(self.on_save.quiet(bf.REPAIR_SECONDS if self._repairing_old_lines else max(bf.REPAIR_SECONDS, self._old_lines_rest()), bf.REPAIR_SECONDS))
-                elif not delays and self._stale_fronts():
-                    delays.append(self.on_save.quiet(bf.REPAIR_SECONDS if self._repairing_old_lines else bf.IDLE_SECONDS, bf.IDLE_SECONDS))
-                if self._to_store:
-                    delays.append(bf.REPAIR_SECONDS)
-                if not delays:
+                delay = self.quiet_work_due()
+                if delay is None and self.read_ahead.later:
+                    delay = bf.REPAIR_SECONDS
+                if delay is None:
                     return
-                delay = min(delays)
             self._front_timer = threading.Timer(delay, self._refresh_when_idle)
             self._front_timer.daemon = True
             self._front_timer.start()
+
+    def quiet_work_due(self) -> Optional[float]:
+        """Seconds until files are stored again in the quiet time. None: there are none to store."""
+        with self._lock:
+            behind = self._behind_old_lines()
+            # Behind pieces those that wait come after these, see `repair_from_the_front`
+            waiting = [] if behind and self._on_pieces else self._front_waiting
+            delays = [max(self.on_save.quiet(bf.REPAIR_SECONDS, bf.REPAIR_SECONDS), min(map(self._rest_left, waiting)))] if waiting else []
+            if behind:  # also when others wait: those may rest for minutes
+                delays.append(self.on_save.quiet(bf.REPAIR_SECONDS if self._repairing_old_lines else max(bf.REPAIR_SECONDS, self._old_lines_rest()), bf.REPAIR_SECONDS))
+            elif not delays and self._stale_fronts():
+                delays.append(self.on_save.quiet(bf.REPAIR_SECONDS if self._repairing_old_lines else bf.IDLE_SECONDS, bf.IDLE_SECONDS))
+            if self._to_store:
+                delays.append(bf.REPAIR_SECONDS)
+            return min(delays) if delays else None
 
     def _refresh_when_idle(self) -> None:
         with self._lock:
@@ -8740,7 +8753,7 @@ class StudioKernel:
         elif self._to_store:
             self._store_what_changed()
         elif self.on_save.rests():
-            pass  # what is behind a file that was just saved would be renewed for nothing; `join_ahead` starts it when the file is in place
+            return  # what is behind a file that was just saved would be renewed for nothing; `join_ahead` starts it when the file is in place
         elif self._room_when_idle():  # else the next change or answer looks whether there is room by then
             self._doing.idle = True
             try:
@@ -8752,6 +8765,8 @@ class StudioKernel:
                 self._doing.idle = False
             if not done and not self.idle_work.full:
                 self._try_old_lines_later()
+        if self.read_ahead.later and not busy and not self._to_store:  # last, or it would be read behind files that change their place
+            self._read_ahead_now()
 
     def store_when_quiet(self, tell: bool = True) -> None:
         """A run of the agent is over, or the person has saved a file. What was changed has its new text on the deck, and only the model server
@@ -8810,13 +8825,16 @@ class StudioKernel:
         finally:
             self._doing.idle = False
         if stored:
-            self._doing.idle = True  # it is no work of the person: the quiet time goes on
-            try:
-                self.read_ahead.go()
-            except Exception:  # the same, and the question reads it itself
-                pass
-            finally:
-                self._doing.idle = False
+            self._read_ahead_now()
+
+    def _read_ahead_now(self) -> None:
+        self._doing.idle = True  # it is no work of the person: the quiet time goes on
+        try:
+            self.read_ahead.go()
+        except Exception:  # the server is away or refuses, or a question has come: that one reads it itself
+            pass
+        finally:
+            self._doing.idle = False
 
     def _room_when_idle(self) -> bool:
         """Whether the card has room for the largest file that may be its turn, and for loaded files that are not stored yet: a sync
@@ -11086,6 +11104,9 @@ class StudioKernel:
     def stores_for_agent(self) -> bool:
         return self._front_now() == AGENT_FRONT
 
+    def stores_for_agent_again(self) -> None:
+        self._goes_in_front(AGENT_FRONT)
+
     def store_for_agent(self) -> None:
         """The coding agent asks next, as far as one can know: a terminal, or a start after its last question. What is stored before that is stored for it."""
         with self._lock:
@@ -11269,6 +11290,8 @@ class StudioKernel:
                 self._syncs -= 1
             storing, self._doing.storing_for = getattr(self._doing, "storing_for", ""), ""
             if plan is not None:
+                if published is None and getattr(self._doing, "takes_no_room", False):  # a question has ended it, and may need just these
+                    plan.adapter.hold(self, plan.handles)
                 plan.adapter.finish_plan(plan, self, published)
                 if published is not None:
                     self._drop_old_copies()
@@ -16951,6 +16974,7 @@ class StudioKernel:
         eff_max_tokens = enforce_thinking_max_tokens(
             max_tokens if max_tokens is not None else getattr(self, "default_max_tokens", DEFAULT_THINKING_MAX_TOKENS)
         )
+        self.read_ahead.stop()  # at once: a file that the message names is loaded before the question itself begins
         # Before this question takes its place among the others: while a model is being loaded it waits here, and holds up nobody.
         work = self.local_work.begin("an answer is being written") if answerer is None else None
         self.deck.wait()
@@ -17985,6 +18009,8 @@ class StudioKernel:
             self.cut_answers.compare([(str(turn_record["assistant"]), cut_answers.typed_in((self.threads.get(tid) or {}).get("turns") or ()))])
             self.record.ends(noted, turn_record, tools=tool_calls_log, room=int(health.get("max_model_len") or 0))
             self.thought_sums.answered()
+            if use_native_kv and answerer is None and not cancelled and not as_it_is and lane_id is None:
+                self.read_ahead.answered(tid)
         self.emit("timeline_span_end", {"thread_id": tid, "frame_id": turn_id, "reason": "chat_turn_done", "ephemeral": is_ephemeral}, session_id=session_id)
         if cancelled:
             self.emit("state_sync", {"reason": "answer_stopped", "thread_id": tid}, session_id=session_id)
@@ -20270,6 +20296,7 @@ class StudioKernel:
                     b.pop(key, None)
             self.bus_revision += 1
 
+        self.read_ahead.stop()  # it was for the server before
         if isinstance(previous, HeliosAdapter):  # before the books are cleared: they say what another KVDeck of this person still uses there
             previous.release_reader(self)
             if in_memory:

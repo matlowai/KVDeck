@@ -203,7 +203,17 @@ class Sums:
             self._thread = threading.Thread(target=self._work, name="kvdeck-sum-up", daemon=True)
             self._thread.start()
 
+    def working(self) -> bool:
+        with self._lock:
+            return self._thread is not None
+
     def _work(self) -> None:
+        try:
+            self._all()
+        finally:
+            self._k.read_ahead.ring()  # it has waited for the last word on what goes along
+
+    def _all(self) -> None:
         """All that is wanted, one after the other. If there is no place it ends, and the next step or answer begins it again (`_go`)."""
         while True:
             with self._lock:

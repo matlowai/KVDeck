@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterator, Optional, TextIO
 
 from kvlink.shown_name import plain_text, shown_name
-from kvlink.studio import load_here, talks, thought_sums, thoughts, told_of_undo
+from kvlink.studio import load_here, read_ahead, talks, thought_sums, thoughts, told_of_undo
 from kvlink.studio.adapters import AUTO_COMPOSE_MODE, COMPOSE_MODES, split_model_spec
 from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.loading import Loader
@@ -54,7 +54,8 @@ COMMANDS = (
     ("/think", "show or hide what the model thinks"),
     ("/thinking [full|what_matters|off]", "what the model gets back of its own earlier thinking: all, only what matters, or nothing"),
     ("/status", "show which model answers, how full its room is, and how commands run"),
-    ("/settings [NAME on|off]", "show or change a setting; /settings commands ask|auto: whether the agent asks before each command"),
+    ("/settings [NAME on|off]", "show or change a setting; /settings commands ask|auto: whether the agent asks before each command; "
+                                "/settings read_ahead on|off: whether the server reads the beginning of your next question while nobody waits"),
     ("/check", "run the checks of this project (.kvstudio/class.json). /canary checks the model server"),
     ("/quit", "end"),
 )
@@ -692,7 +693,13 @@ class StudioWindow(StudioAgent):
             return self._commands()
         if said[:1] == ["thinking"]:
             return self._do_thinking(" ".join(said[1:]))
-        more = "" if said else f"\n{self._commands()} Change it with /settings commands ask|auto.\n{self._do_thinking('')}"
+        if said[:1] in (["read_ahead"], ["read-ahead"]):
+            if len(said) > 2 or said[1:] and said[1] not in ("on", "off"):
+                raise ValueError("Say /settings read_ahead on or /settings read_ahead off. Nothing was changed.")
+            if said[1:]:
+                self.kernel.update_studio_config({read_ahead.SETTING: said[1]})
+            return self._read_ahead()
+        more = "" if said else f"\n{self._commands()} Change it with /settings commands ask|auto.\n{self._do_thinking('')}\n{self._read_ahead()} Change it with /settings read_ahead on|off."
         return by_command(self.kernel.guardrails.switches, arg) + more
 
     def _do_thinking(self, arg: str) -> str:
@@ -717,6 +724,13 @@ class StudioWindow(StudioAgent):
             if not self.kernel._window(adapter, adapter.health() or {}):
                 there += " It does not say how much its model takes, so only the thinking of the running answer goes back."
         return f"thinking: {now}. From the next question on {said}{there} Change it with /thinking full|what_matters|off. /think only shows or hides it here."
+
+    def _read_ahead(self) -> str:
+        """The setting "Read ahead in the quiet time" of the page."""
+        if self.kernel.config_store.get(read_ahead.SETTING) == "off":
+            return "read_ahead: off. The server reads the beginning of your next question when you ask it."
+        return ("read_ahead: on. After an answer, while nobody waits, the server already reads the beginning of your next question. "
+                "For this the graphics card or the processor works for some seconds, on a slow computer for minutes.")
 
     def _commands(self) -> str:
         """The setting "Commands of the coding agent" of the page."""

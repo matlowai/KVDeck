@@ -342,6 +342,12 @@ def test_whether_commands_are_asked_about_can_be_set_here(ws: Path, texts: Texts
     assert "commands: auto." in said and "commands: ask." in said and not (ws / "one.txt").exists() and (ws / "two.txt").exists() and "Say /settings commands ask or" in said
 
 
+def test_reading_ahead_can_be_switched_off_here(ws: Path, texts: Texts) -> None:  # noqa: F811
+    said = window(ws, texts, "/settings", "/settings read_ahead off", "/settings read_ahead sometimes", "/help")
+    assert "read_ahead: on. After an answer" in said and "read_ahead: off." in said and "Say /settings read_ahead on or" in said and "/settings read_ahead on|off" in said
+    assert RuntimeConfigStore(workspace_config_path(ws)).get("read_ahead") == "off"
+
+
 def test_a_search_says_for_what_and_a_command_stands_whole(ws: Path, texts: Texts) -> None:  # noqa: F811
     long = f"echo {'a' * 200}"
     texts.says = [call("grep_code", pattern="def add", subdir="calc.py"), call("run_command", command=f"{long}\necho two"), call("read_file", path="calc.py", start_line=1, end_line=1),

@@ -11,7 +11,10 @@ from kvlink.studio.adapters import OpenAIFallbackAdapter
 from kvlink.studio.kernel import StudioKernel
 
 LONG = "# a line of the file\n" * 80
-SINCE = "Since this answer"
+SINCE = "Since this answer"  # of a file that is gone
+OLD = "This answer is old:"  # of a file that has changed
+CURRENT = " changed after it. Where a changed file is loaded, that text is the current one."
+GONE = " is no longer in front of you. The answer was given from the text of that time."
 
 
 class Model(OpenAIFallbackAdapter):
@@ -59,7 +62,7 @@ def test_nothing_is_said_while_the_files_are_as_they_were(studio) -> None:
         kernel.mount_file(f"src/{name}.py")
     ask(kernel, "What is GLOBALS in src/globals.py?", "old-globals")
     first = ask(kernel, "And UTILS?", "old-utils")
-    assert "old-globals" in first and SINCE not in first
+    assert "old-globals" in first and SINCE not in first and OLD not in first
     assert ask(kernel, "Thanks.", "Good.").startswith(first.rstrip().rpartition("### MOUNTED NOW")[0].rstrip())
 
 
@@ -72,14 +75,14 @@ def test_a_changed_file_is_named_at_the_answer_that_is_about_it(studio) -> None:
     ask(kernel, "What is UTILS in src/utils.py?", "old-utils")
     (ws / "src/globals.py").write_text(f'{LONG}GLOBALS = "new-one"\n', encoding="utf-8")
     told = ask(kernel, "What is GLOBALS in src/globals.py?", "new-one")
-    assert "Assistant: old-globals\n[Since this answer, src/globals.py changed. It was given from the text of that time.]" in told
-    assert told.count(SINCE) == 1 and SINCE not in str(kernel.threads["t"]["turns"])
+    assert f"Assistant: old-globals\n[{OLD} src/globals.py{CURRENT}]" in told
+    assert told.count(OLD) == 1 and OLD not in str(kernel.threads["t"]["turns"])
     # The answer that was given from the new text has no note, also after a restart.
     kernel = start()
     for name in ("globals", "utils"):
         kernel.mount_file(f"src/{name}.py")
     told = ask(kernel, "Once more?", "new-one")
-    assert "Assistant: new-one\n" in told and "new-one\n[Since" not in told and told.count(SINCE) == 1
+    assert "Assistant: new-one\n" in told and "new-one\n[" not in told and told.count(OLD) == 1
 
 
 def test_a_file_that_was_put_away_is_named_also_if_the_answer_does_not_name_it(studio) -> None:
@@ -90,7 +93,7 @@ def test_a_file_that_was_put_away_is_named_also_if_the_answer_does_not_name_it(s
     ask(kernel, "How many jars does shelf 777 hold?", "9695")
     kernel.evict_brick("src/shelves.py", actor="human")
     told = ask(kernel, "Write a story.", "Once.")
-    assert "Assistant: 9695\n[Since this answer, src/shelves.py is no longer in front of you. It was given from the text of that time.]" in told
+    assert f"Assistant: 9695\n[{SINCE}, src/shelves.py{GONE}]" in told
     kernel.mount_file("src/shelves.py")
     assert "9695\n[" not in ask(kernel, "Go on.", "And then.")
 
@@ -101,7 +104,8 @@ def test_a_renamed_file_is_the_same_file(studio) -> None:
     kernel.mount_file("src/globals.py")
     ask(kernel, "What is GLOBALS?", "old-globals")
     (ws / "src/globals.py").rename(ws / "src/state.py")
-    assert SINCE not in ask(kernel, "And now?", "old-globals")
+    told = ask(kernel, "And now?", "old-globals")
+    assert SINCE not in told and OLD not in told
 
 
 def test_a_file_read_with_a_tool_is_named_when_its_text_has_gone(studio) -> None:
@@ -137,7 +141,35 @@ def test_a_cloud_service_reads_it_too(studio) -> None:
     (ws / "src/globals.py").write_text(f'{LONG}GLOBALS = "new-one"\n', encoding="utf-8")
     kernel.read_changed_files()
     after, _ = cloud_chat._so_far(kernel, "t", kernel._effective_chat_view("t"))
-    assert after[1]["content"].startswith("old-globals\n[Since this answer, src/globals.py changed.")
+    assert after[1]["content"] == f"old-globals\n[{OLD} src/globals.py{CURRENT}]"
+
+
+def test_one_note_says_both_of_a_changed_and_of_a_file_that_is_gone(studio) -> None:
+    ws, start, ask = studio
+    kernel = start()
+    for name in ("globals", "shelves"):
+        kernel.mount_file(f"src/{name}.py")
+    ask(kernel, "How many jars?", "9695")
+    (ws / "src/globals.py").write_text(f'{LONG}GLOBALS = "new-one"\n', encoding="utf-8")
+    kernel.evict_brick("src/shelves.py", actor="human")
+    told = ask(kernel, "Go on.", "Yes.")
+    assert f"9695\n[{OLD} src/globals.py{CURRENT} {SINCE}, src/shelves.py{GONE}]" in told
+
+
+def test_the_note_does_not_say_that_a_file_is_in_front_of_the_model(studio) -> None:
+    """A loaded file can wait outside a full card, or find no room: then none of its text goes along. The change is a real one (Sphinx, 6f4fcc7b70)."""
+    ws, start, ask = studio
+    (ws / "src/version.py").write_text(f"{LONG}_in_development = False\n", encoding="utf-8")
+    kernel = start()
+    kernel.mount_file("src/version.py")
+    ask(kernel, "What is _in_development?", "False")
+    brick = next(b for b in kernel.active_bricks if b.get("file") == "src/version.py")
+    kernel.active_bricks.remove(brick)
+    kernel.vault_bricks[brick["id"]] = {**brick, "tier": "T4", "aside": True}
+    (ws / "src/version.py").write_text(f"{LONG}_in_development = True\n", encoding="utf-8")
+    kernel.read_changed_files()
+    told = old_answers.as_told(kernel, kernel.threads["t"]["turns"], kernel._effective_chat_view("t"), "t")[0]["assistant"]
+    assert told == f"False\n[{OLD} src/version.py{CURRENT}]" and "in front of you" not in told
 
 
 def test_many_files_take_few_words() -> None:

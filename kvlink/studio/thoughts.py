@@ -151,7 +151,7 @@ def for_model(kernel: Any, adapter: Any, model: str, *, as_text: bool) -> Option
     return Earlier(model, place(adapter), how, as_text)
 
 
-def _pieces(note: Mapping[str, Any], thinking: str, how: str) -> list[str]:
+def pieces(note: Mapping[str, Any], thinking: str, how: str) -> list[str]:
     steps = [s for s in note.get("steps") or () if isinstance(s, Mapping)]
     sums = [s for s in note.get("sums") or () if isinstance(s, Mapping) and s.get("text")] if how == MATTERS else []
     out, done = [], set()
@@ -181,12 +181,12 @@ def with_thinking(kernel: Any, turns: Sequence[Mapping[str, Any]], view: Any, re
     for t in wanted:
         key, note = str(t["id"]), t["receipt"][NOTE]
         (files, whole), at = behind[key], float(note.get("began") or 0.0)
-        if not whole or not (said := "\n\n".join(_pieces(note, texts.get(key, ""), reader.how))):
+        if not whole or not (said := "\n\n".join(pieces(note, texts.get(key, ""), reader.how))):
             continue
         files, cuts = files.union(note.get(LET_READ) or ()), {i for i in now.cuts if i != kept_texts.DAMAGED and float(i) <= at}
         one = kept(said, files, cuts, at)
         if reader.how == MATTERS and note.get("sums"):
-            one.stands_for = (kept("\n\n".join(_pieces(note, texts.get(key, ""), FULL)), files, cuts, at),)  # type: ignore[attr-defined]
+            one.stands_for = (kept("\n\n".join(pieces(note, texts.get(key, ""), FULL)), files, cuts, at),)  # type: ignore[attr-defined]
         if now(one):
             found[key] = one
     return [{**t, "thought": found[str(t["id"])]} if str(t.get("id")) in found else t for t in turns]

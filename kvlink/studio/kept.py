@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, Optional, 
 from kvlink.shown_name import shown_name
 from kvlink.studio import brick_fronts as bf, cuts, full_card
 from kvlink.studio.card_pages import Pages, most
+from kvlink.studio.on_save import NoRoom
 from kvlink.studio.adapters import DEFAULT_THINKING_MAX_TOKENS, HeliosAdapter, _sanitize_brick_body_text, make_delimited_brick_prefix
 
 if TYPE_CHECKING:
@@ -300,13 +301,19 @@ class Kept:
         k = self._k
         if k._closed:  # a join that still ran when KVDeck ended: nobody would take it off the server any more
             raise RuntimeError("KVDeck has ended")
-        if not self.handles():
+        if not self.handles() and not getattr(k._doing, "takes_no_room", False):
             return
-        room = k.card(k.adapter.metrics())
+        ahead, said = getattr(k._doing, "takes_no_room", False), k.adapter.metrics()  # `ahead`: nobody has asked for it yet (`read_ahead`)
+        if ahead:
+            k.read_ahead.may_store(brick_id, said)
+        room = k.card(said)
         if room.known:
             with k._lock:
                 new = [{"tokens": b.get("tokens")} for b in k.active_bricks if b["id"] == brick_id]
-            self.give(self.for_all(room) + room.for_bricks(new), room)
+            want = self.for_all(room) + room.for_bricks(new)
+            if ahead and room.short(want) > 0:
+                raise NoRoom
+            self.give(want, room)
 
     def make_a_place(self) -> bool:
         """The server had no place for the state of a new brick. Half of what is kept leaves, or what neighbours keep. False: there

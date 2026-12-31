@@ -213,6 +213,19 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
             "Works with Flare, vLLM, SGLang, llama.cpp and Ollama; with Ollama nothing is summed up, the whole goes along."
         ),
     ),
+    ConfigField(
+        key="read_ahead",
+        group="generation",
+        label="Read ahead in the quiet time",
+        kind="select",
+        default="on",
+        choices=("on", "off"),
+        description=(
+            "on: after an answer, while nobody waits, the model server already reads the beginning of your next question, so its first word comes sooner. "
+            "For this the graphics card or the processor works for some seconds after an answer, on a slow computer for minutes. off: it reads all of it "
+            "when you ask. Nothing else changes."
+        ),
+    ),
     # --- Flare / Helios Engine ---
     ConfigField(
         key="max_concurrency",
@@ -1135,6 +1148,7 @@ class RuntimeConfigStore:
     # Studio used to keep a temperature, top_p and top_k that no request carried. What the person had changed there is kept
     # here and offered on the page, but not sent: answers would change without anybody having asked for it now.
     _NEVER_KEY = "sampling_never_sent"
+    _READ_ANEW = ("keep_thinking", "read_ahead")  # another KVDeck of this project can have changed them
     _FORMER_DEFAULTS = {"temperature": 1.0, "top_p": 0.95, "top_k": 20}
 
     def __init__(self, path: Optional[Path] = None) -> None:
@@ -1184,8 +1198,9 @@ class RuntimeConfigStore:
             self._values["compose_mode"] = self._known_compose_mode(
                 raw.get(self._COMPOSE_KEY, old if old == "decay_blend" else AUTO_COMPOSE_MODE)
             )
-            if raw.get("keep_thinking") in FIELD_BY_KEY["keep_thinking"].choices:
-                self._values["keep_thinking"] = raw["keep_thinking"]
+            for key in self._READ_ANEW:
+                if raw.get(key) in FIELD_BY_KEY[key].choices:
+                    self._values[key] = raw[key]
 
     def _read_sampling(self, raw: Mapping[str, Any]) -> None:
         def usable(values: Any) -> dict[str, Any]:
@@ -1289,7 +1304,7 @@ class RuntimeConfigStore:
             raise KeyError(f"Unknown config key: {key!r}")
         if key == "compose_mode":
             return self.compose_setting()
-        if key == "keep_thinking":
+        if key in self._READ_ANEW:
             self._read_compose_mode()
         return self._values[key]
 

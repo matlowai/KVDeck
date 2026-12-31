@@ -214,6 +214,7 @@ class StudioAgent:
         self.tid = ""  # the conversation that goes on, or the one that was begun
         self.kernel = k = StudioKernel(workspace, adapter=adapter, auto_persist=keep)
         k.store_for_agent()
+        k.read_ahead.agent_only = True  # nobody asks the page's chat from here
         k.deck._still += 1  # never taken back: which files the page had loaded is not written anew from here
         self.lines = going_on.Lines(k)  # a question is on the disk from the moment it is asked, and one that KVDeck was killed over is taken in here
         self.open_here = talks.Open(k, talks.WINDOW)
