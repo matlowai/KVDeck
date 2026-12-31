@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Iterator
 
 import pytest
@@ -144,6 +145,7 @@ def test_no_word_of_the_house_is_left_without_its_explanation(k: StudioKernel) -
     requests = [chat, *agent(k, ("write_file", {"path": "ash.py", "content": t.text("ash", 7)}), ("read_file", {"path": "ash.py"}), ("read_file", {"path": "cedar.py"}), ("run_command", {"command": "true"}))]
     table = said(chat, "user")
     assert "### LIVE MEMORY TABLE: WHAT IS LOADED NOW\nIN FRONT OF YOU: " in table and "ash.py, " in table and " tokens)" in table
+    k.cockpit_actions = SimpleNamespace(registry=SimpleNamespace(has_a_list=lambda: True))  # type: ignore[attr-defined]  # a project with a work list
     tools = k._build_tools_prompt_block()
     assert "cockpit.mount_l0_brick" in tools
     for text in (tools, *(said(r, "system", "user", "assistant", "tool") for r in requests)):

@@ -265,7 +265,7 @@ class Slots:
 
 
 def llama(start: Any, places: int = 1) -> Any:  # noqa: F811
-    k = start("llamacpp", (LONG, READ_TWO), ("Hm.", "It is so."))
+    k = start("llamacpp", ("I look at every one of these cases. " * 70 + LONG, READ_TWO), ("Hm.", "It is so."))  # long enough for more than one piece
     k.engine.slots = Slots(k.engine, places)
     return k
 

@@ -832,7 +832,7 @@ class TestUnifiedRegistryProgressiveDiscoveryMCPAndScouts(unittest.TestCase):
                 self.assertIn("### LIVE KV-OS MEMORY TABLE", tail)
                 self.assertIn("VRAM_ACTIVE", tail)
                 self.assertIn("WRITABLE_PATHS (rw)", tail)
-                self.assertIn("KV-OS MEMORY PROTOCOL", tail)
+                self.assertIn("Workspace files from earlier are loaded for you.", tail)
 
                 # 3. Windowed read_file preserves exact lines; full re-read of unchanged VRAM_ACTIVE short-circuits cleanly
                 r_win = tb.read_file(path="src/big_mod.py", start_line=1, end_line=2)

@@ -24,7 +24,7 @@ def run(k, task: str = "repair it", *steps) -> list[tuple[str, dict]]:
 
 
 def opening(k, nth: int = 0) -> str:
-    return k.adapter.sent[nth]["messages"][1]["content"]
+    return next(m["content"] for m in k.adapter.sent[nth]["messages"] if m["role"] == "user")
 
 
 def line(text: str, start: str) -> str:

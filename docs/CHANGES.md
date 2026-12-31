@@ -2,6 +2,14 @@
 
 The short list, newest first. For everything else there is the [commit log](https://github.com/matlowai/KVDeck/commits/main). No version numbers here: the package has said `0.5.1` since early December, and nothing has been released since. Update with `pip install -U --force-reinstall "git+https://github.com/matlowai/KVDeck.git"`.
 
+## December 31, 2026
+
+- **The coding agent uses your project's skills.** It was told to load a skill with a tool that is not among its functions, and did not: in 0 of 16 first steps of two requests that fit a skill (Qwen4-35B-A3B on Flare). Now it is told the file of each skill in `.agents/skills/NAME/` and `skills/NAME/` and reads it: 16 of 16. In `kvdeck chat`, which also finds those in `.kvdeck/skills`, skills in `.agents/skills` stood in the request twice; now once.
+  - It is told of the skills as they are when you ask. A skill that you hid, or a passage that you cut out of its description, still went to the model until you opened the list of skills or started KVDeck anew. A skill with `disable-model-invocation: true` is yours to start: the page lists it, the agent is not told of it.
+- **Shorter instructions for the model, with only what is there.** The coding agent's text named tools that are not among its functions, told every project how to check WebGL and repeated itself: 234 tokens now, 412 before. With vLLM, llama.cpp and other servers that get loaded files as text it stood in each request twice, so there it is 234 and not 814. Your stored files are not stored anew.
+  - The chat named ten tools for a work list of agents (`.lab_ops/mission_control_v1.json`) in every project. Now only if the project has one. Opening KVDeck's panels works everywhere. The chat's list has 610 tokens, 1,438 before.
+  - Whether the agent finishes more tasks with it is not measured. In 12 recorded moments with 40 draws each its next step was as good as before (476 and 471 of 480), in 8 of the chat too (293 and 288 of 320).
+
 ## December 30, 2026
 
 - **After you change a file, the model no longer takes the loaded text for the old one.** Under an older answer KVDeck writes a note that the file has changed; its old words were sometimes read as if the file in front of the model were out of date. With the new words, in 41 conversations of the chat on real commits, played twice (Qwen4-35B-A3B on Flare): 1 needless re-reading of a loaded file instead of 9, 29,000 characters of thinking instead of 50,000, right values 328 of 328 instead of 327.

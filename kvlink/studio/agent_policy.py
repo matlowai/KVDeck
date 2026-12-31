@@ -403,12 +403,12 @@ def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str, 
         return ("You are a coding assistant in KVDeck. The person has switched off all tools for this question: you can read no further file, change nothing "
                 "and run nothing. Answer from what stands here, and say so if something is missing. Never claim that you have changed or run anything.")
     lines = [
-        f"You are an autonomous coding agent running inside KVDeck Studio (memory_mode={mode}).",
+        "You are an autonomous coding agent running inside KVDeck.",
     ]
     if native_tools:
         lines.extend([
             "Use the declared tool functions directly. Never fabricate file contents or test results.",
-            "Execution discipline: Keep planning brief (<= 10 lines inside <think>) and immediately emit your first concrete inspection or code edit/write tool call on Round 1 — never spend a giant <think> planning every file upfront. Work incrementally (1-2 files per turn), run tests early, and keep <think> concise. Before finishing, verify all imports/exports resolve cleanly (zero SyntaxError or missing exports), and for WebGL/3D/Canvas apps verify geometry actually renders (guard against inverted frustum/culling math dropping drawCalls/triangles to 0) and that all new modules/plugins are actively registered at runtime.",
+            "Execution discipline: Keep planning brief (<= 10 lines inside <think>) and immediately emit your first concrete inspection or code edit/write tool call on Round 1 — never spend a giant <think> planning every file upfront. Work incrementally (1-2 files per turn) and run tests early. Before finishing, verify all imports/exports resolve cleanly (zero SyntaxError or missing exports) and that all new modules/plugins are actively registered at runtime.",
         ])
     else:
         lines.extend([
@@ -418,9 +418,9 @@ def _format_tool_schema_block(specs: Sequence[Mapping[str, Any]], *, mode: str, 
         ])
     if mode == "kv_os":
         lines.extend([
-            "### KV-OS MEMORY PROTOCOL",
-            "- Workspace files from earlier are loaded for you. One that stands in front of you whole, as the memory table says, you can edit right away. Call `read_file(path)` before `edit_file` only for a file, or a part of one, that is not in front of you or has changed since (do NOT use shell `cat`/`sed` to inspect workspace files), and prefer `edit_file` for surgical updates.",
-            "- Verify automated tests plus live runtime/render sanity checks before concluding (avoid wasting Round 1 on planning-only notes).",
+            "Workspace files from earlier are loaded for you. One that stands in front of you whole, as the memory table says, you can edit right away. Call `read_file(path)` before `edit_file` only for a file, or a part of one, that is not in front of you or has changed since (do NOT use shell `cat`/`sed` to inspect workspace files), and prefer `edit_file` for surgical updates.",
+            # Last, and in these words: put shorter into the orders above, an agent that had changed two values looked at the result in 58 of 80 replies, with this in 80 of 80 (December 31, 2026)
+            "Verify automated tests plus live runtime/render sanity checks before concluding.",
         ])
     if not native_tools:
         lines.append("### AVAILABLE TOOLS")
@@ -457,6 +457,12 @@ class ComposedRequest:
     joined: set[str] = field(default_factory=set)
     safe_tokens: int = 0  # as prompt_tokens, but rather too many than too few
     kept_at: list[int] = field(default_factory=list)  # where the next question begins to differ (see `kept_start`)
+
+    @property
+    def to_send(self) -> list[dict[str, Any]]:
+        """Behind loaded files without the system's message: the orders stand in the next one. A server that has the files stored leaves it out,
+        one that gets them as text put it in front of them, and the model read the orders twice."""
+        return self.messages[1:] if self.tail_only else self.messages
 
 
 class ProjectNotes:
@@ -755,10 +761,12 @@ class KVOSPolicy:
                 f"Comparison session {trial_id}. You are a coding agent. "
                 "Use only the declared tools. Inspect changes and report honestly what you verified."
             )
+        self.notes = ProjectNotes(project_notes)
         reg = None if trial_id or narrowed else getattr(kernel, "tool_registry", None)  # it names tools that are switched off
         if reg is not None:
             try:
-                dir_info = reg.build_compact_directory()
+                reg.refresh_skills_and_rules()  # as they are now: one may be new, gone, hidden, or have lost a passage
+                dir_info = reg.build_compact_directory(told=self.notes.text)
                 dir_txt = str(dir_info.get("directory_text") or "").strip()
                 if dir_txt:
                     self._sys_prompt = f"{self._sys_prompt}\n\n{dir_txt}"
@@ -768,7 +776,7 @@ class KVOSPolicy:
             self._sys_prompt = f"{self._sys_prompt}\n\nThe person allows only these tools for this question: {', '.join(sp['name'] for sp in self.tool_specs)}. If the work needs another one, say so."
         if not trial_id and (self.tool_specs or not narrowed) and (own := project_python.line(kernel.workspace_root)):
             self._sys_prompt = f"{self._sys_prompt}\n\n{own}"
-        self._own_words, self.notes = self._sys_prompt, ProjectNotes(project_notes)
+        self._own_words = self._sys_prompt
         # What stands in front of the stored files. The same for every question and every start, also when the person allows fewer tools: that is said behind the
         # files. None: as for the chat, for a server that holds one copy of a file, which would be stored anew with every change between the two
         self._own_front: Optional[str] = front_with_tools(FRONT_MESSAGE) if isinstance(kernel.adapter, HeliosAdapter) and adapter_sends_native_tools(kernel.adapter) else None
@@ -2921,7 +2929,7 @@ class CodingAgentRunner:
         room = getattr(self.policy, "room", None)
         stream_kwargs: dict[str, Any] = {
             "model_id": self.model_id,
-            "messages": req.messages,
+            "messages": req.to_send,
             "max_tokens": self.max_tokens if room is None else min(self.max_tokens, max(MIN_THINKING_MAX_TOKENS, headroom - 1_024)),
             "checkpoint_id": req.checkpoint_id if self.mode == "kv_os" else None,
             "tail_only": req.tail_only if self.mode == "kv_os" else False,
@@ -2961,12 +2969,13 @@ class CodingAgentRunner:
         text = kept_start.one_message(req.messages) if req.kept_at and (req.brick_ids or earlier and not isinstance(adapter, HeliosAdapter)) else None
         if text is None or estimate_tokens(text[:req.kept_at[-1]]) < kept_start.WORTH_KEEPING:
             return None
-        system, same = req.messages[0], text[:req.kept_at[-1]]
+        same = text[:req.kept_at[-1]]
         kwargs = self._to_send(req, self.n_ctx - (req.prompt_tokens if self.policy.room is None else req.safe_tokens))
+        system = [m for m in kwargs["messages"] if m["role"] == "system"]
         files = req.files | self.kernel.files_joined(view, req.joined) | (self.behind if earlier else set())
 
         def send(line: Any, end: str, upto: Optional[int] = None) -> Iterator[dict[str, Any]]:
-            kwargs["messages"] = [system, {"role": "user", "content": same + end}]
+            kwargs["messages"] = [*system, {"role": "user", "content": same + end}]
             return self.kernel.send_to_model(adapter, view, files, req.joined, since=since, **({} if line is None else {"line": line}), **({} if upto is None else {"upto": upto}), **kwargs)
 
         return read_ahead.Begins(req.prompt_tokens, send, same, len(same), len(req.kept_at), (self.model_id, *(req.brick_ids or ())))
@@ -3111,7 +3120,7 @@ class CodingAgentRunner:
                 view = self.kernel.model_view(self.thread_id)
                 self.policy.cumulative_prompt_tokens -= req.prompt_tokens  # only what is sent counts
                 req = self.policy.compose()
-                now = {"messages": req.messages, "brick_ids": req.brick_ids, "compose_mode": req.compose_mode, "checkpoint_id": req.checkpoint_id}
+                now = {"messages": req.to_send, "brick_ids": req.brick_ids, "compose_mode": req.compose_mode, "checkpoint_id": req.checkpoint_id}
                 kwargs = {**kwargs, **{key: v for key, v in now.items() if key in kwargs}}
 
             def send() -> Iterator[dict[str, Any]]:
@@ -3194,7 +3203,7 @@ class CodingAgentRunner:
                                 raise
                             self.policy.cumulative_prompt_tokens -= req.prompt_tokens
                             req = self.policy.compose()
-                            kwargs = {**kwargs, "messages": req.messages, **({"checkpoint_id": req.checkpoint_id} if "checkpoint_id" in kwargs else {})}
+                            kwargs = {**kwargs, "messages": req.to_send, **({"checkpoint_id": req.checkpoint_id} if "checkpoint_id" in kwargs else {})}
                             stream = send()
                 finally:
                     turn.give_back()

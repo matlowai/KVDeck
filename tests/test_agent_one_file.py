@@ -89,10 +89,15 @@ def words(text: str) -> str:
 TABLE = {"VRAM_ACTIVE": "brick", "TEXT_BELOW": "text", "INLINE_MICRO_BRICKS": "text"}
 
 
+def opening(sent: dict) -> str:
+    """Of the person, with what stands behind the loaded files. The system's message is in front of it if there are none."""
+    return next(m["content"] for m in sent["messages"] if m["role"] == "user")
+
+
 def called_loaded(sent: dict) -> list[tuple[str, str, bool]]:
     """(file, brick or text, only the beginning) for every file that the table calls loaded."""
     found = []
-    for line in sent["messages"][1]["content"].split("\n"):
+    for line in opening(sent).split("\n"):
         how = TABLE.get(line.split(" ")[0])
         for entry in line.split("): ", 1)[1].split("; ") if how and "): " in line else line.split(": ", 1)[1].split("; ") if how else ():
             group = re.search(r"\[(.*?)\]", entry)
@@ -105,7 +110,7 @@ def check(k: StudioKernel) -> None:
     """The rule, for every request of the turn: what the table calls loaded is in it. Bricks never go without slot 0."""
     for sent in k.adapter.sent:
         bricks = [k.adapter.stored[i] for i in sent["bricks"]]
-        assert not bricks or ("read_file" in sent["messages"][1]["content"] and "WORKSPACE NAMES" in bricks[0]["body_text"])
+        assert not bricks or ("read_file" in opening(sent) and "WORKSPACE NAMES" in bricks[0]["body_text"])
         assert {b["system_prompt"] for b in bricks} <= {STUDIO_SYS_PROMPT}  # the chat's, so that no file is stored twice
         assert bool(sent["bricks"] or sent["checkpoint"]) == sent["tail_only"]
         if not bricks:
@@ -155,7 +160,7 @@ def test_one_file_that_does_not_fit_is_put_aside(k) -> None:
 def test_one_very_small_file_goes_as_text(k) -> None:
     load(k, a=20)
     (sent,) = ask(k)
-    assert len(sent["bricks"]) == 1 and names(sent, "text") == ["a.py"] and "END-a.py" in sent["messages"][1]["content"]
+    assert len(sent["bricks"]) == 1 and names(sent, "text") == ["a.py"] and "END-a.py" in opening(sent)
 
 
 def test_one_file_and_an_edit_of_it(k) -> None:

@@ -58,6 +58,8 @@ def test_the_first_question(service: str, mode: Any, studios: Any, model: Model,
     model.scripts = [[("text", "One."), ("end",)]]
     keeps_files(model)
     s: Studio = studios(SERVICES[service](model.url))
+    (work_list := s.kernel.workspace_root / ".lab_ops" / "mission_control_v1.json").parent.mkdir(exist_ok=True)
+    work_list.write_text("{}")  # without one the chat is told of one of these tools only
     s.kernel.mount_file("words.py")
     assert s.ask("What is A?", thread=s.kernel.active_thread_id, context_mode=mode).end()["ok"]
     sent = json.dumps([[path, headers, body] for path, headers, body in model.raw], default=str)

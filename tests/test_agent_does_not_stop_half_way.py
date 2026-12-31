@@ -646,7 +646,7 @@ def test_a_quoted_log_stays_text(text: str) -> None:
 
 
 def table(sent: list[dict]) -> list[str]:
-    return [line for line in sent[0]["messages"][1]["content"].split("\n") if line.startswith("VRAM_ACTIVE")]
+    return [line for line in sent[0]["messages"][-1]["content"].split("\n") if line.startswith("VRAM_ACTIVE")]
 
 
 def test_the_agent_hears_that_loaded_files_are_whole(with_stored_files) -> None:  # noqa: F811

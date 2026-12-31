@@ -263,7 +263,8 @@ def test_after_undo_the_line_offers_only_what_is_left(kernel: Any, doors: Doors)
 def test_a_log_that_never_rests(kernel: Any, doors: Doors) -> None:  # noqa: F811
     """It grows also while KVDeck looks. With a pause between two lines: without one the test held up the disk of the whole computer."""
     with answering(kernel) as box:
-        use(box, type=program(kernel, "busy.sh", f"until [ -e {doors.folder}/end ] || [ -e {doors.folder}/all ] || [ ! -d {doors.folder} ]; do echo line >> server.log; sleep .01; done"), wait=0)
+        use(box, type=program(kernel, "busy.sh", doors.wait("go"), f"until [ -e {doors.folder}/end ] || [ -e {doors.folder}/all ] || [ ! -d {doors.folder} ]; do echo line >> server.log; sleep .01; done"), wait=0)
+        doors.open("go")  # after the step: what it writes while the step still runs belongs to the step, and one press takes back both
         until(lambda: there(kernel, "server.log"), "it does not run")
         for n in range(6):
             assert box.execute("run_command", {"command": f"echo {n} > own.txt"})["ok"]

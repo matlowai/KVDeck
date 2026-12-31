@@ -9528,10 +9528,7 @@ class StudioKernel:
                 for b in ram_warm
             ]
             lines.append(f"PUT AWAY (not in front of you{'; read one and it is there at once' if tools else ''}): " + "; ".join(rw_items))
-        lines.append(
-            f"NOTES OF THIS CONVERSATION (the W0 board): revision {self.working_memory.revision}, {self.working_memory.snapshot()['tokens']} tokens."
-            + (" Tools: mem.search | catalog.query | kv.update_memory(ops) | kv.commit_turn(turn_summary, keep_facts, ruled_out, open_questions, brick_ops)" if tools else "")
-        )
+        lines.append(f"NOTES OF THIS CONVERSATION (the W0 board): revision {self.working_memory.revision}, {self.working_memory.snapshot()['tokens']} tokens.")
         return "\n".join(lines) + "\n\n"
 
     def _in_front_of_the_model(self) -> set[str]:
@@ -16596,8 +16593,12 @@ class StudioKernel:
             wmcp = list(self.webmcp_tools.values())
         if incognito:
             wmcp = [t for t in wmcp if self._runs_in_incognito(str(t["name"]), {})]
+        from kvlink.studio.cockpit_contract import told_to_chat
+
+        cockpit = getattr(self, "cockpit_actions", None)
+        wmcp = [t for t in (told_to_chat(t, cockpit is not None and cockpit.registry.has_a_list()) for t in wmcp) if t is not None]
         if wmcp:
-            lines.append("Active Skin WebMCP UI-Piloting tools (leave out `?` arguments unless the request calls for them):")
+            lines.append("Tools of the page that the person has open (leave out `?` arguments unless the request calls for them):")
             for t in wmcp:
                 lines.append(f"- `{t['name']}({_describe_tool_args(t.get('inputSchema'))})` [{t.get('policy_tier', 'confirm')}] — {t.get('description', '')}")
         reg = getattr(self, "tool_registry", None)

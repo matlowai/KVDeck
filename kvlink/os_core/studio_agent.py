@@ -37,6 +37,7 @@ from kvlink.studio.cuts import CutUnclear
 from kvlink.studio.guardrails import AccessDeniedByGuardrail
 from kvlink.talk_place import TalkPlace
 from kvlink.typed_text import as_typed
+from kvlink.studio.tool_registry import SKILL_DESCRIPTION_CHARS
 
 from .agent_loop import NO_ANSWER
 from .backend_discovery import backend_error_message
@@ -332,7 +333,7 @@ class StudioAgent:
 
     def skills(self) -> list[Any]:
         """The SKILL.md files of the project (.kvdeck/skills, .agents/skills), as the older agent finds them."""
-        return discover_skills(self.kernel.workspace_root, cut_text=lambda path: self._for_model(path)[0])
+        return discover_skills(self.kernel.workspace_root, cut_text=lambda path: self._for_model(path)[0], description_chars=SKILL_DESCRIPTION_CHARS)
 
     def _notes(self) -> str:
         """What the project says to agents, as the older agent sends it: AGENTS.md and CLAUDE.md, also from the folders above. With the files that

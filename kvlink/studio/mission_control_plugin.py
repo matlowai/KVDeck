@@ -1383,6 +1383,12 @@ class MissionControlPluginRegistry:
                 raise KeyError("No active MissionControlProvider registered")
             return self._active_id, self._providers[self._active_id]
 
+    def has_a_list(self) -> bool:
+        """Whether there is a work list here: one of the two files that KVDeck looks for, or a provider that somebody has added."""
+        with self._lock:
+            there = list(self._providers.values())
+        return any(os.path.isfile(p.snapshot_path) if isinstance(p, (LabOpsFileProvider, JsonSnapshotProvider)) else True for p in there)
+
     def list_providers(self) -> list[dict[str, Any]]:
         with self._lock:
             out: list[dict[str, Any]] = []

@@ -248,6 +248,7 @@ def discover_skills(
     *,
     extra_paths: Sequence[str | Path] = (),
     cut_text: CutText = _whole,
+    description_chars: int = 240,
 ) -> list[SkillEntry]:
     """Discover `SKILL.md` entries under `.kvdeck/skills/`, `.kv_os/skills/`, `.agents/skills/`, and `extra_paths`."""
     ws = Path(workspace_root).resolve()
@@ -307,7 +308,7 @@ def discover_skills(
             entries.append(
                 SkillEntry(
                     name=name,
-                    description=desc[:240],
+                    description=desc[:description_chars],
                     path=real,
                     rel_path=rel_p,
                     disable_model_invocation=_parse_bool(meta.get("disable-model-invocation")),

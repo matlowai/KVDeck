@@ -322,6 +322,18 @@ COCKPIT_TOOL_MAP: dict[str, dict[str, Any]] = {t["name"]: t for t in COCKPIT_TOO
 COCKPIT_TOOL_NAMES: tuple[str, ...] = tuple(t["name"] for t in COCKPIT_TOOLS)
 
 
+def told_to_chat(tool: Mapping[str, Any], work_list: bool) -> Optional[Mapping[str, Any]]:
+    """What the chat hears of this tool of the page; None: nothing. All of `cockpit.*` is about a work list (`mission_control_plugin`), and most
+    projects have none. For these one is left, with one argument: it opens the panels of KVDeck."""
+    name = str(tool.get("name") or "")
+    if work_list or not name.startswith(f"{COCKPIT_NAMESPACE}."):
+        return tool
+    if name != "cockpit.focus_view":
+        return None
+    schema = tool.get("inputSchema") or {}
+    return {**tool, "inputSchema": {**schema, "properties": {k: v for k, v in (schema.get("properties") or {}).items() if k == "door"}}}
+
+
 def get_cockpit_manifest(*, capabilities: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Return the versioned single-source Cockpit manifest served to browser & kernel."""
     return {

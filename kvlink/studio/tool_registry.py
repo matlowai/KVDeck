@@ -10,8 +10,8 @@ Merges all 5 Studio tool worlds into a single queryable, guardrailed registry:
   5. External MCP Client Tools (`mcp.<server>.<tool>`) + Active Skin WebMCP Tools
 
 KV-Native Progressive Discovery:
-  - Keeps ONLY a compact ~150-token directory of available tool groups, connected MCP servers,
-    extensions, and `SKILL.md`/`AGENTS.md` files in `T0`.
+  - The coding agent is told only what the project has beside its declared tools: connected MCP servers,
+    extensions, and `SKILL.md`/`AGENTS.md` files. If there is nothing of the kind, nothing is said.
   - Full JSON schemas & `SKILL.md` bodies consume 0 prompt tokens until hydrated on demand into
     ephemeral `T3` KV bricks via `tools.describe(...)` or `skills.load(...)`.
 """
@@ -41,6 +41,7 @@ except Exception:  # pragma: no cover
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.S)
 
 
+_ONLY_THE_PERSON = re.compile(r"(?mi)^disable-model-invocation:\s*[\"']?(?:true|1|yes|on)\b")
 SKILL_DESCRIPTION_CHARS = 1024  # as long as the format for skills allows; it says when a skill is to be used
 
 
@@ -314,6 +315,7 @@ class StudioToolRegistry:
                     "description": sdesc,
                     "path": rel_posix,
                     "est_tokens": max(32, estimate_tokens(text)),
+                    "only_the_person_starts_it": bool(_ONLY_THE_PERSON.search((_FRONTMATTER_RE.match(text) or [""])[0])),
                 }
 
         with self._lock:
@@ -461,8 +463,11 @@ class StudioToolRegistry:
             return True
         return name.startswith("mcp.") and any(e["name"] == name for e in self.chat_tool_entries())
 
-    def build_compact_directory(self) -> dict[str, Any]:
-        """Build a ~140-token T0 Progressive Discovery Directory (0 full MCP/skill schema bloat!)."""
+    def build_compact_directory(self, told: str = "") -> dict[str, Any]:
+        """What this project has for the coding agent beside the tools that are declared to it. Nothing: an empty text.
+
+        `told`: what the project says to agents, which goes along as well. A skill or a file of rules that stands in there is not named again.
+        A skill is read with `read_file`: after `skills.load` its text reached the model only with the next question."""
         all_tools = self.all_tool_entries()
         sk = self.list_skills_and_rules()
         mcp_servers = self.mcp_client.list_servers() if self.mcp_client is not None else []
@@ -473,25 +478,26 @@ class StudioToolRegistry:
             for e in all_tools
         ) + sum(int(s.get("est_tokens") or 0) for s in sk["skills"])
 
-        lines = [
-            "### PROGRESSIVE TOOL, MCP & SKILL DIRECTORY",
-            "Call `tools.search(query)` / `tools.describe(names)` to get their exact JSON schemas, or `skills.load(name)` to mount a SKILL.md/AGENTS.md brick.",
-            "- Coding Core: list_files, grep_code, read_file, edit_file, write_file, run_command, kv_w0_pin, kv_offload, spawn_subagent",
-            "- KV-OS & Scouts: mem.search, catalog.query, kv.mount_subdoc, kv.scout_blindspots, docs_kb.search",
-        ]
+        lines: list[str] = []
         connected_mcp = [s for s in mcp_servers if s.get("connected")]
+        if connected_mcp or exts["tools"]:
+            lines.append("More tools are connected. `tools.search(query)` finds them, `tools.describe(names)` gives their arguments, then call them by name.")
         if connected_mcp:
             mcp_parts = [f"{s['id']} ({s['tool_count']} tools)" for s in connected_mcp]
             lines.append(f"- Connected MCP Servers: {', '.join(mcp_parts)}")
         elif mcp_servers:
             lines.append(f"- Configured MCP Servers (disconnected): {', '.join(s['id'] for s in mcp_servers)}")
         if exts["tools"]:
-            lines.append(f"- Pi Extensions: {', '.join(t['name'] for t in exts['tools'])}")
-        if sk["skills"]:
-            lines.append("- Skills (SKILL.md): " + "; ".join(f"{shown_name(s['name'])} ({s['description']})" for s in sk["skills"][:10])
-                         + ("; and by name only: " + ", ".join(shown_name(s["name"]) for s in sk["skills"][10:]) if len(sk["skills"]) > 10 else ""))
-        if sk["rules"]:
-            lines.append("- Workspace Rules: " + ", ".join(r["name"] for r in sk["rules"]))
+            lines.append(f"- Extensions: {', '.join(t['name'] for t in exts['tools'])}")
+        skills = [(f"`{shown_name(s['name'])}` (`{shown_name(s['path'])}`)", s["description"]) for s in sk["skills"]
+                  if not s["only_the_person_starts_it"] and f"(`{shown_name(s['path'])}`)" not in told]
+        if skills:
+            lines.append("- Skills. When the work fits one, read its file with `read_file`: " + "; ".join(f"{name}: {what}" for name, what in skills[:10])
+                         + ("; and by name only: " + ", ".join(name for name, _ in skills[10:]) if len(skills) > 10 else ""))
+        if rules := [r["name"] for r in sk["rules"] if f"#### {r['name']} ({r['name']})\n" not in told]:
+            lines.append("- Rules for agents in this project: " + ", ".join(rules))
+        if lines:
+            lines.insert(0, "### ALSO IN THIS PROJECT")
 
         compact_text = "\n".join(lines)
         compact_tokens = estimate_tokens(compact_text)

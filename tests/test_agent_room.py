@@ -102,7 +102,7 @@ def ask(k: StudioKernel, *steps, **more) -> list[str]:
 
 
 def opening(k: StudioKernel) -> str:
-    return k.adapter.sent[-1]["messages"][1]["content"]
+    return next(m["content"] for m in k.adapter.sent[-1]["messages"] if m["role"] == "user")
 
 
 def test_with_the_switch_off_the_fixed_limits_hold(k, monkeypatch) -> None:
@@ -120,7 +120,7 @@ def test_a_project_of_400_000_tokens_stays_and_the_talk_is_not_folded(k) -> None
     assert ask(k, ("read_file", {"path": names[0]}), ("read_file", {"path": names[1]})) == []
     assert loaded(k) == names
     assert [len(s["bricks"]) for s in k.adapter.sent] == [21, 21, 21]
-    assert [len(s["messages"]) for s in k.adapter.sent] == [2, 4, 6] and k.adapter.sent[0]["messages"][1] == k.adapter.sent[2]["messages"][1]
+    assert [len(s["messages"]) for s in k.adapter.sent] == [1, 3, 5] and k.adapter.sent[0]["messages"][0] == k.adapter.sent[2]["messages"][0]
 
 
 @pytest.mark.parametrize("silent", ["context", "pages"])
@@ -182,7 +182,7 @@ def test_small_files_stay_as_they_were_built_while_there_is_room(k) -> None:
     sent += k.adapter.sent
     assert groups(k) == [] and loaded(k) == names and k.adapter.compiled == built, "the next task compiles nothing"
     for request in sent:
-        assert len(request["bricks"]) == 15 and "LOADED FILES AS TEXT" not in request["messages"][1]["content"]
+        assert len(request["bricks"]) == 15 and "LOADED FILES AS TEXT" not in request["messages"][0]["content"]
 
 
 def test_a_server_that_is_short_of_room_still_groups_them(k) -> None:
@@ -217,7 +217,7 @@ def test_a_file_changed_after_loading_is_there_once_and_as_it_is_now(k) -> None:
     ask(k)
     request = k.adapter.sent[-1]
     joined = "".join(k.adapter.made[i][1] for i in request["bricks"])
-    everywhere = joined + "".join(str(m.get("content") or "") for m in request["messages"][1:])
+    everywhere = joined + "".join(str(m.get("content") or "") for m in request["messages"])
     assert loaded(k) == names and "KIWI" in everywhere and old not in everywhere
     for name in names:
         assert everywhere.count(f"FILE: {name}\n") == 1, name

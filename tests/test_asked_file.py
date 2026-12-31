@@ -732,7 +732,7 @@ def test_an_agent_refused_in_a_later_step_keeps_the_rest_of_its_opening_message(
         return with_text and allowed[0] < 0
 
     sent, seen, real = refuse(monkeypatch, no, [("read_file", {"path": "ash.md"})]), [], HeliosAdapter.stream_completion
-    monkeypatch.setattr(HeliosAdapter, "stream_completion", functools.update_wrapper(lambda self, *a, **kw: (seen.append(kw["messages"][1]["content"]), real(self, *a, **kw))[1], real))
+    monkeypatch.setattr(HeliosAdapter, "stream_completion", functools.update_wrapper(lambda self, *a, **kw: (seen.append(next(m["content"] for m in kw["messages"] if m["role"] == "user")), real(self, *a, **kw))[1], real))
     runner = CodingAgentRunner(k, mode="kv_os", model_id="qwen4")
     receipt = list(runner.run("Look at elm.md"))[-1][1]
     assert [with_text for with_text, _ in sent] == [True, True, False] and {n for _, n in sent} == {1 + len(NAMES)}

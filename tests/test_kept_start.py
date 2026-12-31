@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -145,7 +146,7 @@ def test_the_window_of_kvdeck_chat_tells_it_too(tmp_path: Path, serve: Any) -> N
     engine, url = serve()
     kvdeck(ws, url, typed="/mount one.md\n/mount two.md\nFirst?\nSecond?\n/quit\n", way="bricks")
     first, second = engine.chats
-    same = [c["messages"][0]["content"] for c in engine.chats]
+    same = [re.split("### (?:PRIOR CONTEXT|ACTIVE USER REQUEST)", c["messages"][0]["content"])[0] for c in engine.chats]
     assert first["message_boundaries"] == second["message_boundaries"] and first["force_boundary_snapshots"] and same[0] == same[1]
 
 

@@ -234,7 +234,7 @@ def test_a_fold_takes_the_text_that_a_terminal_has_changed(k, monkeypatch) -> No
     sent = model(k, terminal("sed -i 's/a, b/a, b, c/' calc.py"), LIST, LIST, "Done.")
     go(k)
     text, = [b["content"] for b in k.active_bricks if b.get("file") == "calc.py"]
-    assert "a, b, c" in text and "a, b, c" in str(sent[-1][1]["content"])
+    assert "a, b, c" in text and "a, b, c" in str(next(m["content"] for m in sent[-1] if m["role"] == "user"))
 
 
 @in_a_terminal

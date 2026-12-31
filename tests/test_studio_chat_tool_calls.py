@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from kvlink.studio.adapters import OpenAIFallbackAdapter
 from kvlink.studio.guardrails import GuardrailsEngine
@@ -242,7 +243,9 @@ class ChatToolTests(unittest.TestCase):
             "inputSchema": {"properties": {"door": {"enum": ["code", "arena"]}, "focus_ref": {"type": "string"}}},
         }
         block = k._build_tools_prompt_block()
-        self.assertIn("cockpit.focus_view(door?: code|arena, focus_ref?)", block)
+        self.assertIn("cockpit.focus_view(door?: code|arena)", block)  # `focus_ref` is an entry of a work list, and there is none
+        k.cockpit_actions = SimpleNamespace(registry=SimpleNamespace(has_a_list=lambda: True))
+        self.assertIn("cockpit.focus_view(door?: code|arena, focus_ref?)", k._build_tools_prompt_block())
         for absent in ("tools.describe", "tools.search", "run_command", "grep_code", "Coding Core"):
             self.assertNotIn(absent, block)
         with k._chat_scope("t1", True):

@@ -78,7 +78,8 @@ def test_undo_in_the_middle_changes_nothing_that_was_sent(k) -> None:
     sent = model(k, READ, sed("s/a, b/a, b, c/"), edit("return a - b", "return a * b"), undo, READ, "Done.")
     go(k)
     # Undo stores the first file: from there on the server has something else in front, and the opening message is written for that.
-    assert all(begins_with(b[2:], a[2:]) for a, b in zip(sent, sent[1:])) and [n for _, n in notes(sent[-1])] == [1, 1]
+    talk = [[m for m in s if m["role"] != "system"][1:] for s in sent]
+    assert all(begins_with(b, a) for a, b in zip(talk, talk[1:])) and [n for _, n in notes(sent[-1])] == [1, 1]
     assert notes(sent[4])[1][0] == len(sent[4]) - 1  # the second: what the person took back, the agent did not
     assert "return a - b" in sent[-1][-1]["content"]
 

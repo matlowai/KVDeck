@@ -228,7 +228,7 @@ def test_fewer_tools_are_named_behind_the_files_and_nothing_is_stored_again(k: S
     ask(k, AGENT)
     for only, line in ((frozenset({"read_file"}), "allows only these tools for this question: read_file."), (frozenset(), "switched off all tools")):
         assert stores(k, lambda: ask(k, AGENT, only_tools=only)) == []
-        assert line in k.server.asked_for[-1]["messages"][1]["content"]  # type: ignore[attr-defined]
+        assert line in k.server.asked_for[-1]["messages"][0]["content"]  # type: ignore[attr-defined]
 
 
 # -- what is stored before the next question is for the one that asked last
