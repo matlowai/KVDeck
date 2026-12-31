@@ -5,7 +5,8 @@ the model has room for them; then the oldest leave, and the model and the person
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Iterator, Mapping
+import os
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping
 
 from kvlink.studio import after_edit, asked_file
 from kvlink.join_table import estimate_tokens
@@ -42,6 +43,7 @@ class Conversation:
         self.behind: set[str] = set()  # the files that the answers which go along rest on
         self.found: set[str] = set()  # files whose text the tools have given to the answer that is being made
         self._own_doing: set[str] = set()  # of these, hidden by a text that the model itself has written
+        self.new_there: set[str] = set()  # of both, names whose file got another name, where a new one stands: these texts are of the new one
         self._begins: str | None = None  # the first question of the talk whose yeses are known, "" for one that begins
         self._told_cut = ""  # the last line about sentences that are left out
         self._left_out = 0  # so many answers rest on a file that is hidden now
@@ -79,7 +81,7 @@ class Conversation:
     def new_question(self, text: str, max_tokens: int = DEFAULT_THINKING_MAX_TOKENS) -> None:
         """`text`: all that is sent as the question. Called once for a question, not for each round of tools."""
         self.turns, self.tokens, self.gone, self.behind = [], 0, 0, set()
-        self.found, self._own_doing = set(), set()
+        self.found, self._own_doing, self.new_there = set(), set(), set()
         self._rt.tools.new_answer()
         asked = self.question or text
         self._rt.asker = after_edit.Asker(along=asked_file.Along(self.kept_as.get(asked, asked)))
@@ -122,20 +124,33 @@ class Conversation:
         kept = {n.node_id: n.kv_manifest or {} for n in nodes}  # `behind`: also what the answers before it rested on
         files = {i: {*(lid.partition("::")[0] for lid in m.get("mounted_bricks") or ()), *(m.get("behind") or ())} for i, m in kept.items()}
         given: dict[str, bool] = {}  # hidden files that the person has loaded all the same, by the last answer that rests on each
+        emptied = self._rt.emptied
         for i, m in kept.items():
+            self._rt.was = {**(m.get("was") or {}), **self._rt.was}
+            emptied.update({f: max(n, emptied.get(f, 0)) for f, n in (m.get("emptied") or {}).items()})
             self._rt.renamed.update({k: v for k, v in (m.get("renamed") or {}).items() if k not in self._rt.renamed})
             self._rt.disk._seen.update({k: v for k, v in (m.get("seen") or {}).items() if k not in self._rt.disk._seen})
             given.update(dict.fromkeys(files[i], False) | dict.fromkeys(m.get("named_by_person") or (), True))
         self._rt.tools.named.update(f for f, yes in given.items() if yes)
         self._rt.disk.follow_what_was_told(set().union(*files.values()))
         hidden = {f for f in set().union(*files.values()) if not self._rt.may_tell_of(f)}
-        out = {i for i, of in files.items() if of & hidden}
+        for f, n in {(f, n) for m in kept.values() for f, n in (m.get("new_there") or {}).items()}:
+            if n == emptied.get(f, 0) and not os.path.lexists(self._rt.workspace_root / f):
+                emptied[f] = n + 1  # that new one is gone too, into a hidden folder perhaps. What stands there next is a third one
+        new = {i: {f for f, n in (m.get("new_there") or {}).items() if n == emptied.get(f, 0) and self._own_name_counts(f)} for i, m in kept.items()}
+        out = {i for i, of in files.items() if of & hidden - new[i]}
         if len(out) > self._left_out:
             what = "An earlier answer is left out for the model: it was" if len(out) == 1 else f"{len(out)} earlier answers are left out for the model: they were"
             self._rt.room.tell(f"{what} given with a file that is hidden from models now.")
         self._left_out = len(out)
         self.behind = set().union(*(of for i, of in files.items() if i not in out))
+        along = [i for i in files if i not in out]  # a name is of the new one only if nothing that goes along rests on the old one
+        self.new_there = set().union(*(new[i] for i in along)) - set().union(*(files[i] - new[i] for i in along))
         return out
+
+    def _own_name_counts(self, name: str) -> bool:
+        """The file that stood there has another name now, a hidden one perhaps, and a new one stands in its place that models may see."""
+        return name in self._rt.renamed and os.path.lexists(self._rt.workspace_root / name) and self._rt.tools.may_refresh(name)
 
     def _without_what_was_cut_out(self, turns: list[dict[str, str]], nodes: list["SessionNode"]) -> list[dict[str, str]]:
         """What repeats a passage that the person has cut out of a file in Studio, as there (`cut_answers`)."""
@@ -150,6 +165,18 @@ class Conversation:
 
     def rests_on(self, tool: str, result: Mapping[str, Any]) -> None:
         """A tool has given this to the answer that is being made."""
+        before = set(self.found)
+        try:
+            self._rests_on(tool, result)
+        finally:  # what it had read before the file got its other name is of the old one
+            self.new_there |= {f for f in self.found - before if self._own_name_counts(f) and f not in self.behind - self.new_there}
+
+    def of_new_ones(self, behind: Iterable[str]) -> list[str]:
+        """Those of these names under which this answer had only the new file, also if the person has loaded it."""
+        loaded = {b for lid in self._rt._mounted if lid not in self._rt.disk._kept and self._own_name_counts(b := lid.partition("::")[0])}
+        return sorted((self.new_there | loaded - (self.behind | self.found)).intersection(behind))
+
+    def _rests_on(self, tool: str, result: Mapping[str, Any]) -> None:
         self.found |= self._rt.tools.just_named | self._rt.tools.just_shown
         self._own_doing |= self.found.intersection(result.get("deleted_files") or ())  # by its command, or moved, into a hidden folder perhaps
         if result.get("ok") is False:
@@ -163,7 +190,8 @@ class Conversation:
     def hidden_by_now(self) -> set[str]:
         """Right before a request: files that are hidden from models by now, and whose text is behind the earlier answers or in what the
         tools have given to this one."""
-        return {f for f in (self.behind | self.found) - self._own_doing if not self._rt.may_tell_of(f)} | self._rt.tools.printed_and_hidden_now()
+        new = {f for f in self.new_there if self._own_name_counts(f)}
+        return {f for f in (self.behind | self.found) - self._own_doing - new if not self._rt.may_tell_of(f)} | self._rt.tools.printed_and_hidden_now()
 
     def _beside(self, text: str) -> int:
         """Tokens of everything else that is sent."""

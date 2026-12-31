@@ -37,7 +37,7 @@ from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Named
 
 from kvlink import kept_start
 from kvlink.front_message import FRONT_MESSAGE
-from kvlink.known_folder import claim
+from kvlink.known_folder import born, claim
 from kvlink.join_table import ensure_warm_manifold_floor, estimate_tokens
 from kvlink.shown_name import shown_name
 from kvlink.studio.adapters import (
@@ -102,6 +102,8 @@ from kvlink.studio.memory_core import (
 )
 from kvlink.studio.hidden_output import HiddenMeanwhile
 from kvlink.studio.kept import Neighbours, text_part
+from kvlink.studio.line_ends import text_of
+from kvlink.studio.renames import text_mark
 from kvlink.studio.time_machine import StudioTimeMachineDB
 from kvlink.switches import by_command
 from kvlink.forgotten_notes import ForgottenNotes, of_capsule
@@ -132,7 +134,7 @@ from .discovery import (
     render_context_files_section,
     render_skill_index,
 )
-from .disk_look import DiskLook
+from .disk_look import TICK_NS, DiskLook
 from .extensions import ExtensionManager, GateDecision
 from .forget import elsewhere, forget, notes_shown, owed_here, settle
 from .load_in_chat import ONLY_A_PERSON
@@ -373,6 +375,8 @@ class KVOSRuntime:
         self._following = False
         self._compiled: dict[str, _Compiled] = {}  # engine_handle -> its text and what it was compiled behind
         self.renamed: dict[str, str] = {}  # file -> the name that another program gave it, as far as this conversation knows
+        self.was: dict[str, dict[str, Any]] = {}  # how such a file was under its first name (`disk_look._seen`)
+        self.emptied: dict[str, int] = {}  # name in `renamed` -> how often the new file there was gone at a question too
         self._hidden_in_fronts: set[str] = set()  # files that a brick was compiled behind and that are hidden now (`_look_at_slot0`)
         self.compactor.board.files_in_front, self.compactor.board.may_rest_on = self._in_front, self._may_rest_on
         self.program_speaks = False  # a summary that comes with a command is a program's then, not the person's
@@ -1478,6 +1482,9 @@ class KVOSRuntime:
         return {
             **({"renamed": dict(self.renamed)} if self.renamed else {}),
             **({"seen": seen} if seen else {}),
+            **({"was": was} if (was := {f: self.was[f] for f in self.renamed if f in self.was}) else {}),
+            **({"emptied": dict(self.emptied)} if self.emptied else {}),
+            **({"new_there": {f: self.emptied.get(f, 0) for f in new}} if (new := self.conversation.of_new_ones(behind)) else {}),
             **({"named_by_person": named} if named else {}),
             **({"given": sorted(self.tools.given)} if self.tools.given else {}),
             **({"by_yes": by_yes} if (by_yes := sorted(self.tools.by_yes.intersection(named))) else {}),
@@ -2456,9 +2463,20 @@ class KVOSRuntime:
     def may_tell_of(self, name: str) -> bool:
         """Whether a model may hear of what stood in this file, also if it was hidden under a name that it got later."""
         names = [name]
-        while (name := self.renamed.get(name, "")) and name not in names:
-            names.append(name)
+        while (to := self.renamed.get(name, "")) and to not in names and not self._is_back(name):
+            names.append(name := to)
         return all(map(self.tools.may_refresh, names))
+
+    def _is_back(self, name: str) -> bool:
+        """The file stands under its old name again: it is the very file, or it has the very text that was read. That nothing is left under the
+        new name says nothing: it can have been moved on or deleted there, and what stands here is another one."""
+        was, path = self.was.get(name), self.workspace_root / name
+        with contextlib.suppress(OSError):
+            st = os.stat(path)
+            if was and [st.st_dev, st.st_ino] == list(was["entry"]) and 0 < born(str(path), st) <= was["at"] + TICK_NS:
+                return True
+            return bool(was and "mark" in was) and st.st_size == was["size"] and text_mark(text_of(path.read_bytes())) == was["mark"]
+        return False
 
     def _may_rest_on(self, files: Iterable[str]) -> bool:
         return all(map(self.may_tell_of, files))

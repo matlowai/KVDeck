@@ -247,7 +247,8 @@ class DiskLook:
 
     def follow_what_was_told(self, files: Iterable[str]) -> None:
         """An answer or a note rests on these. One that was put out since and then got another name can be hidden under that one."""
-        root = str(self._rt.workspace_root)
+        root, files = str(self._rt.workspace_root), set(files)
+        self._rt.was.update({f: self._seen[f] for f in files if f in self._seen and f not in self._rt.renamed})
         gone = {f for f in files if f in self._seen and f not in self._asked_after and f not in self._rt.renamed and not os.path.lexists(os.path.join(root, f))}
         if gone:
             self._asked_after |= gone
