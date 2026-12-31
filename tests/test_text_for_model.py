@@ -120,6 +120,10 @@ hidden_output.py:in_last_commit
 hidden_output.py:OpenFiles._find
 server.py:StudioRequestHandler._handle_terminals
 terminals.py:Session._name_of
+terminals.py:CommandOver.left_at_once
+ran_on.py:Programs.goes_on_without_us
+ran_on.py:_as_git_has
+ran_on.py:grew
 agent_shell.py:_use
 agent_runs.py:Texts.note
 ordinary_harm.py:_ours

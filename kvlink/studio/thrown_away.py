@@ -58,7 +58,7 @@ class ThrownAway:
             runs = {run.id, *((t.get("receipt") or {}).get("run") for t in turns)}
             out: dict[str, Optional[bytes]] = {}
             for step in k.undo_stack:
-                if step.get("run") in runs and not step["reverted"]:
+                if step.get("run") in runs and not step["reverted"] and not step["revert"].get("late"):
                     for name, data in k._files_before(step).items():
                         out.setdefault(name, data)
         return out
@@ -70,7 +70,7 @@ class ThrownAway:
         if not new or stood is None or new & {*(_lines(stood) or ())}:
             return False
         with k._lock:
-            steps = [(k._files_before(e).get(name), _files_of(e)[name]) for e in k.undo_stack if not e["reverted"] and e.get("run") and name in _files_of(e)]
+            steps = [(k._files_before(e).get(name), _files_of(e)[name]) for e in k.undo_stack if not e["reverted"] and e.get("run") and name in _files_of(e) and not e["revert"].get("late")]
         for (was, wrote), then in zip(steps, [*(text for text, _ in steps[1:]), stood]):
             if new & {*(_lines(was) or ())} and not new & {*(_lines(then) or ())}:
                 return undo_marks.mark(then) != wrote

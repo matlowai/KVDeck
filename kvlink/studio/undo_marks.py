@@ -254,7 +254,7 @@ def renamed_in(step: dict[str, Any], to: Callable[[str], str]) -> list[str]:
     for k in ("made", "folders"):
         if rev.get(k):
             new[k] = [name(n) for n in rev[k]]
-    for k in ("wrote", "rights", "links"):
+    for k in ("wrote", "rights", "links", "late", "late_too"):
         if rev.get(k):
             new[k] = {name(n): v for n, v in rev[k].items()}
     if rev.get("moved"):
@@ -265,6 +265,8 @@ def renamed_in(step: dict[str, Any], to: Callable[[str], str]) -> list[str]:
     for k in ("run_kept", "left"):
         if step.get(k):
             step[k] = [name(n) for n in step[k]]
+    if step.get("late_left"):
+        step["late_left"] = {name(n): v for n, v in step["late_left"].items()}
     return sorted(now.values())
 
 

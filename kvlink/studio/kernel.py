@@ -5061,7 +5061,7 @@ class StudioKernel:
         blocked: set[str] = set()
         old: dict[str, tuple[Optional[bytes], str]] = {}  # of the steps that are left out: what stood there, and the mark of what they wrote
         for e in reversed(self.undo_stack):
-            if e["reverted"]:
+            if e["reverted"] or e["revert"].get("late") and e["id"] != event_id:  # perhaps the person did that: only when they ask for this very step
                 continue
             if e.get("lost"):
                 if event_id in (None, "", e["id"]):
@@ -5071,7 +5071,7 @@ class StudioKernel:
             rev, before = e["revert"], self._files_before(e)
             own, wrote = list(before), rev.get("wrote") or {}
             going = {rel for rel, data in before.items() if data is None}
-            later = [rel for rel, mark in wrote.items() if undo_marks.mark_now(self, rel, going) != mark] + by_hand.in_the_way(self, e)[0]
+            later = [rel for rel, mark in wrote.items() if undo_marks.mark_now(self, rel, going) != mark or rel in (rev.get("late_too") or ())] + by_hand.in_the_way(self, e)[0]
             command = rev.get("command") or ()
             later += undo_marks.only_copies(old, {rel: mark for rel, mark in wrote.items() if rel not in later}, command, going & set(command))
             if later or blocked & set(own):
@@ -5096,12 +5096,13 @@ class StudioKernel:
                     newest.setdefault(rel, e)
         return newest
 
-    def steps_that_stand(self) -> dict[str, dict[str, Any]]:
+    def steps_that_stand(self, late: bool = False) -> dict[str, dict[str, Any]]:
         """Before a command of an agent: the newest step of each file that still holds what this step wrote. Not one that the person has kept
-        meanwhile: what comes after that waits for them anew."""
+        meanwhile: what comes after that waits for them anew. Nor, unless `late`, one that perhaps the person did (`ran_on`)."""
         with self._lock:
             return {
                 rel: e for rel, e in self._newest_steps().items() if undo_marks.mark_now(self, rel) == e["revert"]["wrote"][rel] and rel not in (e.get("run_kept") or ())
+                and (late or rel not in agent_runs.perhaps_the_persons(e))
             }
 
     def command_begins(self) -> undo_marks.Meanwhile:
@@ -5150,6 +5151,8 @@ class StudioKernel:
         why = f"was {what} after this step"
         if any((e["revert"].get("wrote") or {}).get(files[0]) in (now or None, undo_marks.STAYS) for e in steps):
             why = "may be the only copy of a text that is gone"
+        if any(files[0] in (e["revert"].get("late_too") or ()) for e in steps):
+            why = "also changed while a program ran on after this step, by that program or by you"
         return {"ok": False, "code": "CHANGED_SINCE", "error": f"{shown_name(files[0])} {why}, so Undo leaves {it}.{then}"}
 
     def last_step_in(self, rel_path: str) -> Optional[dict[str, Any]]:
@@ -5158,7 +5161,7 @@ class StudioKernel:
         rel = self.guardrails.check_file_access(rel_path, op="read", actor="human", own=True)[1]
         with self._lock:
             for e in reversed(self.undo_stack):
-                files = {} if e["reverted"] else self._files_before(e)
+                files = {} if e["reverted"] or e["revert"].get("late") else self._files_before(e)
                 if rel in files:
                     rev = e["revert"]
                     return None if files[rel] is None else {
@@ -20759,6 +20762,7 @@ class StudioKernel:
 
     def close(self) -> None:
         """Evict mounted KV bricks (best-effort) and release Studio resources cleanly on shutdown."""
+        self.agent_runs.ran_on.close()
         self.terminals.close_all()
         self.read_ahead.stop()
         self.thought_sums.close()

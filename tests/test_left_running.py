@@ -175,7 +175,7 @@ def test_a_command_of_a_connected_agent_and_the_button_of_the_page(world):  # no
     assert c.tool("run_command", command=server(2010))[0]
 
     def its():
-        return [b for b in shown(srv)["notice_buttons"] if "sleep 2010" in b["text"]]
+        return [b for b in shown(srv)["notice_buttons"] if b["call"] == "/api/studio/terminals/close" and "sleep 2010" in b["text"]]
 
     soon(its)
     assert its()[0]["text"].endswith("started by Claude Code.") and all(map(alive, pids(world.project)))

@@ -105,6 +105,7 @@ class StudioWindow(StudioAgent):
         self._talks_shown: list[str] = []
         self.repairs = SimpleNamespace(working=contextlib.nullcontext)
         self.conversation = SimpleNamespace(at_start=self._at_start)
+        self._told_late: dict[str, str] = {}  # run -> what /undo has said that perhaps the person did (`AgentRuns.late_state`). The next one takes that too
         self._refused: set[str] = set()  # runs of which /undo has taken back what it could; the next one goes to the step before
         self._brought: set[str] = set()  # what the agent had taken back, and /undo or /redo has brought back as far as it could
         self._can_come_back = self._went = ""  # what the last /undo took back, and its files
@@ -181,6 +182,7 @@ class StudioWindow(StudioAgent):
 
     def run_agent_loop(self, question: str, *, max_tokens: int) -> Iterator[dict[str, Any]]:
         at_a_question = False
+        self._told_late.clear()  # "/undo again" meant the next thing that is typed
         try:
             with contextlib.closing(super().run_agent_loop(question, max_tokens=max_tokens)) as events:  # type: ignore[type-var]
                 for ev in events:
@@ -523,20 +525,45 @@ class StudioWindow(StudioAgent):
             return f"The last answer had taken back the change of an earlier one. That change stands again. {res['text']}".rstrip()
         said = " Another KVDeck works on this project and keeps the steps; here only those of this window can be taken back." if self.keep and not self.kernel.undo_kept.alone else ""
         runs = self.kernel.agent_runs
-        with self.kernel._lock:
-            step = self._last_step()
-            run = str((step or {}).get("run") or "")
-            files = set(runs._changes(run)[0]) if run else set()
-        if files:
-            res = runs.undo(run)
-            if not res["ok"] or res.get("stays"):
+        runs.ran_on.look(runs.ran_on.later_than(0))  # a build of the last answer may have written only since: then that answer is the one to take back
+        while True:
+            with self.kernel._lock:
+                step = self._last_step()
+                run = str((step or {}).get("run") or "")
+                files = set(runs._changes(run)[0]) if run else set()
+            late, but = runs.would_go(run, late=True) if run else (set(), "")
+            if files or not run or not step["revert"].get("late") or late:
+                break
+            self._refused.add(run)  # what is left of it perhaps the person did, and it is nothing that Undo could take back
+        if on := runs.ran_on.names(i for i in runs.ran_on.later_than(step["ts"] if step else 0) if i != run):
+            said = f" {', '.join(f'“{n}”' for n in on)}, which a later answer started, still runs and can write.{said}"
+        why = ""
+        if late and files:  # its own changes go first, if Undo can take any of them now
+            own, why = runs.would_go(run)
+            files = files if own else set()
+        state = runs.late_state(run) if late else ""
+        if state and not files and self._told_late.get(run) != state:
+            self._told_late[run] = state
+            if not (told := runs.late_text(run)):  # a server writes into its log in this moment
+                return f"Nothing was taken back now: {', '.join(f'“{n}”' for n in runs.ran_on.names([run])) or 'a program'} is writing. End it first, or try again.{said}"
+            return f"Nothing was taken back now. {' '.join(filter(None, [why, told, but]))} /undo again takes that back.{said}"
+        if files or state:
+            res, more = runs.undo(run) if files else runs.undo_late(run, state), ""
+            if files:
+                late, but = runs.would_go(run, late=True)
+                state = runs.late_state(run) if late else ""  # before the words: what is noted in this moment is not in them, and is told of the next time
+                more = f"{runs.late_text(run)} {but}".strip() if state else ""
+            if more:
+                self._told_late[run] = state
+            elif not res["ok"] or res.get("stays"):
                 self._refused.add(run)
             if not res["ok"]:
-                raise ValueError(f"{res['error']} /undo again goes to the step before.{said}")
+                raise ValueError(f"{res['error']} /undo again {'takes that back too' if more else 'goes to the step before'}.{said}")
+            files = files or {*res["back"]}
             self._can_come_back = str((runs._back or {}).get("run") or "")
             self._went = _some(sorted(files - {*(res.get("stays") or ())}))
             of = f" It was changed by the answer to {asked}." if (asked := self._asked(run)).endswith("conversation") else ""
-            return f"{res['text']}{of} /redo brings it back.{said}"
+            return f"{res['text']}{of} /redo brings it back.{f' {more} /undo again takes that back too.' if more else ''}{said}"
         newest = next((e for e in reversed(self.kernel.undo_stack) if not e["reverted"] and not e.get("aside")), None)
         res = self.kernel.undo_event(None if step is newest else step["id"]) if step else {"ok": False}  # a file that was loaded, or a step without an answer
         if not res.get("ok"):
@@ -550,6 +577,7 @@ class StudioWindow(StudioAgent):
     def _do_redo(self, _: str) -> str:
         if undo := self._agent_took_back():
             self._can_come_back, self._went = undo, ""
+        self._told_late.clear()  # the agent's own changes stand again, and /undo takes those first
         undo, self._can_come_back = self._can_come_back, ""
         res = self.kernel.agent_runs.again(undo) if undo else {"ok": False, "error": "There is nothing to bring back."}
         if not res["ok"]:

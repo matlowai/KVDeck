@@ -2915,19 +2915,25 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"ok": True})
             return
 
-        if path in ("/api/studio/agent/changes/undo", "/api/studio/agent/changes/again", "/api/studio/agent/changes/seen", "/api/studio/agent/changes/keep"):
+        if path in ("/api/studio/agent/changes/undo", "/api/studio/agent/changes/undo_late", "/api/studio/agent/changes/again", "/api/studio/agent/changes/seen", "/api/studio/agent/changes/keep"):
             ok, reason = self.kernel.guardrails.verify_human_request(dict(self.headers.items()))
             if not ok:
                 self.send_json(403, {"ok": False, "error": reason, "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
-            run = (urllib.parse.parse_qs(parsed.query).get("run") or [""])[0]
-            names = body.get("files")
+            asked = urllib.parse.parse_qs(parsed.query)
+            run, told = (asked.get("run") or [""])[0], (asked.get("told") or [""])[0]
+            names, late = body.get("files"), body.get("late")
             if names is not None and not (isinstance(names, list) and all(isinstance(f, str) for f in names)):
                 self.send_json(400, {"ok": False, "error": "files has to be a list of names"})
                 return
             try:
                 runs, what = self.kernel.agent_runs, path.rsplit("/", 1)[1]
-                res = {"keep": runs.keep_files, "undo": runs.undo_files}[what](names or ()) if names is not None or what == "keep" else getattr(runs, what)(run)
+                if names is not None and what == "undo":
+                    res = runs.undo_files(names, late if isinstance(late, dict) else {})
+                elif what in ("keep", "undo_late"):
+                    res = runs.keep_files(names or ()) if what == "keep" else runs.undo_late(run, told)
+                else:
+                    res = getattr(runs, what)(run)
             except (OSError, AccessDeniedByGuardrail) as e:
                 res = {"ok": False, "error": str(e), "code": "NOT_POSSIBLE"}
             self.send_json(200 if res["ok"] else 409, res)

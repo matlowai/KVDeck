@@ -162,6 +162,18 @@ class CommandOver(Session):
 
     goes_on = runs = Session.left
 
+    def left_at_once(self) -> bool:
+        """Right after the end of the shell: whether something of its session runs on. All that it started has a higher number than the shell, unless the
+        system has begun again from below, so only those are looked at. `behind` looks at every program of the computer."""
+        try:
+            with open("/proc/loadavg") as f:
+                last = int(f.read().split()[-1])
+            newer = (pid for n in os.listdir("/proc") if n.isdigit() and (self.session < (pid := int(n)) <= last or last < self.session and (pid <= last or pid > self.session)))
+            self._known = {pid: p for pid in newer if (p := ordinary_harm._stat(pid)) is not None and p.session == self.session and not p.over}
+        except (OSError, ValueError, IndexError):
+            return False
+        return bool(self._known)
+
     def close(self) -> None:
         """Its shell has ended already."""
 
@@ -466,6 +478,22 @@ class Terminals:
             for ear in self._ears:
                 with contextlib.suppress(BlockingIOError, OSError):  # it has not looked yet at the last knock
                     ear.send(b"x")
+
+    @contextlib.contextmanager
+    def ear(self) -> Iterator[socket.socket]:
+        """It can be read when a terminal has printed something, or when one has come or gone."""
+        here, ear = socket.socketpair()
+        here.setblocking(False)
+        ear.setblocking(False)
+        with self._lock:
+            self._ears.add(ear)
+        try:
+            yield here
+        finally:
+            with self._lock:
+                self._ears.discard(ear)
+            here.close()
+            ear.close()
 
     def stream(self, at: Mapping[str, int], waits_at: socket.socket) -> Iterator[bytes]:
         """For one page: which terminals there are, and what comes out of each after the place that it has (`at`), a line of JSON for each.

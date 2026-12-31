@@ -2665,7 +2665,7 @@ function renderNoticeBar(notice) {
   bar.dataset.text = notice?.text || "";
   bar.classList.toggle("hidden", !notice);
   bar.innerHTML = notice
-    ? `<span>${esc(notice.text)}</span>
+    ? `<span style="max-height:30vh;overflow:auto;">${esc(notice.text)}</span>
     <span style="display:flex;gap:6px;align-items:center;">
       <button type="button" class="btn btn-xs" style="min-height:44px;min-width:44px;" data-call="${esc(notice.call)}">${esc(notice.button)}</button>
       ${notice.list ? `<button type="button" class="btn btn-xs" style="min-height:44px;min-width:44px;" data-kept>Each file</button>` : ""}

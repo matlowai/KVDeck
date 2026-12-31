@@ -311,7 +311,8 @@ def _use(box: CodingToolbox, line: str, key: str, name: str, wait: float, close:
         sign, stood = ("\r", _type_line(box, t, line, wait, as_judged)) if line else _press(box, t, me, key, sees, as_judged)
         box.stashes.before(line, folder_of(t))
         before = box.look_before(line) if sign != "\x03" else None  # Enter or a letter can be the yes to a program that writes
-        there = t.behind() if line else {}
+        there = t.behind() if line or t.owner != me else {}
+        theirs = {p.group for p in t._known.values()} if t.owner != me else None  # what runs in the person's terminal before the line
         if _stopped(box):
             raise No("It was stopped.")
         if not _stands_still(k, t, line, stood):  # the look at a large project takes a while
@@ -339,12 +340,17 @@ def _use(box: CodingToolbox, line: str, key: str, name: str, wait: float, close:
         if line and _stopped(box) and (not ahead or _WAITING_SHELL.fullmatch(ahead)) and _started_by_it(t, front, there, since):
             t.write(b"\x03")
     finally:
-        if before is not None:  # once. What changes later belongs to nobody: the person may work there meanwhile
+        ran_on = k.agent_runs.ran_on
+        if before is not None:  # once. What changes later can be of the person, who may work there meanwhile (`ran_on`)
             now, rescan = box.look_after(line or f"key {key}", before, by="terminal", used=[t])
+            ran_on.step_ended(box, line or f"key {key}", now, t, t in box._left_running[0] or bool(line) and state == "prompt" and not _prompt_stands(t, since),
+                              theirs, since if line else None)
             changed = [c["path"] for c in rescan["changed"]] + list(rescan["deleted"])
         else:  # it only looks, or has ended a program
             was = box._left_running[1]
             now = box.picture_after(used=[t])
+            ran_on.step_begins(box, now)
+            ran_on.step_ended(box, "", now, t, False)
             if was is not None:
                 late = box._meanwhile(was, now, box._loaded_texts())
                 rescan = {"meanwhile": late["changed"], "notices": late["notices"]}

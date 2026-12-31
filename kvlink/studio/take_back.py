@@ -76,7 +76,7 @@ def _look_back(box: CodingToolbox) -> tuple[Optional[Mapping[str, Any]], list[st
             between.append(f"KVDeck was ended in the middle of your answer to {asked}, and that one had already taken back the change of an earlier one")
             continue
         with k._lock:
-            steps = [e for e in k.undo_stack if e.get("run") == run and (e.get("lost") or _files_of(e))]
+            steps = [e for e in k.undo_stack if e.get("run") == run and (e.get("lost") or _files_of(e)) and not e["revert"].get("late")]
             stands = [e for e in steps if not e["reverted"]]
             files = runs._changes(run)[0]
             since = {f for f, (was, mark, _) in files.items() if mark != undo_marks.mark(was)}
@@ -93,7 +93,9 @@ def _look_back(box: CodingToolbox) -> tuple[Optional[Mapping[str, Any]], list[st
             if not between and (names := _of_a_lost_answer(box, stands)):
                 between.append(f"an answer that is not in this conversation any more changed {names}")
             return turn, between
-        if any(e.get("run_kept") for e in stands):
+        if late := runs.late_files(run):
+            between.append(f"while a program of your answer to {asked} ran on, {_names(f for f in late if box._may_see(f)) or 'hidden files'} changed, by that program or by the person")
+        elif any(e.get("run_kept") for e in stands):
             between.append(f"the person has looked at what your answer to {asked} changed, and keeps it")
         elif any(e.get("lost") for e in stands) or not steps and any(e.get("mutated_paths") and e.get("tool") != TOOL for e in events):
             between.append(f"your answer to {asked} changed files, and KVDeck does not have what was there before")
@@ -245,7 +247,7 @@ def take_back(box: CodingToolbox) -> dict[str, Any]:
     res = runs.undo(its, only=files.keys() - stays.keys() if stays else None, doer=run) if files.keys() - stays.keys() else {"ok": False}
 
     half = [f for f in files if box._may_see(f) and undo_marks.mark_now(k, f) != now[f]] if res.get("half") else []
-    stays = {**{f: why for f, why in res.get("why_stays", {}).items() if f in files}, **stays}
+    stays = {**{f: why.replace("or by you", "or by the person") for f, why in res.get("why_stays", {}).items() if f in files}, **stays}
     kept |= files.keys() - stays.keys() - {*res["back"]} if res["ok"] else set()  # the person has kept it while a question stood
     said = [f"- {shown_name(f)} stays as it is: {why}." for f, why in sorted(stays.items()) if why and box._may_see(f)]
     said += ["  What is still yours in a file that changed since, take out by hand. Leave every other line: the person may have written it."] if any("changed since" in why for why in stays.values()) else []
@@ -262,6 +264,8 @@ def take_back(box: CodingToolbox) -> dict[str, Any]:
         return _no("\n".join([*filter(None, [why]), f"Of your answer to {asked}:", *said]) if said else str(res.get("error") or _BY_HAND))
 
     left = [f for f in runs._left(its) if f not in files]
+    said += [f"- {_names(late)}: changed while a program ran on after its step, by that program or by the person, so that stays. The person can take it back too."] if (
+        late := [f for f in runs.late_files(its) if f not in stays and box._may_see(f)]) else []
     said += ["- What that answer did in Git itself, such as a commit or a branch, stays."] if IN_GIT in left else []
     said += [f"- {_names(others)}: KVDeck cannot take this back."] if (others := [f for f in left if f != IN_GIT and box._may_see(f)]) else []
     back = [f for f in res["back"] if box._may_see(f)]

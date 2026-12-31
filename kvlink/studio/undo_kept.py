@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Callable, Collection, Mapping, Optional
 from kvlink.paths import owner_only
 from kvlink.shown_name import shown_name
 from kvlink.studio import part_ids, undo_marks
+from kvlink.studio.ran_on import UNSEEN
 from kvlink.studio.deck_again import _is_row, row_of
 from kvlink.studio.forgotten_since import FORGOTTEN as SINCE, ForgottenSince
 
@@ -30,7 +31,7 @@ if TYPE_CHECKING:
     from kvlink.studio.kernel import StudioKernel
 
 SHARE = 100
-KEYS = ("id", "kind", "label", "ts", "told", "aside", "lost", "left", "forgotten", "run", "run_seen", "run_kept", "who", "head", "files")
+KEYS = ("id", "kind", "label", "ts", "told", "aside", "lost", "left", "forgotten", "run", "run_seen", "run_kept", "who", "head", "files", "goes_on", "late_left")
 FILES = ("file_write", "multi_file_commit", "file_split")
 FOLDERS = ("made", "folders", "links")  # in a step on files that the person did by hand (`by_hand`): it can be on these alone
 DECK = ("kv_mount", "kv_evict", "kv_excise", "kv_reorder", "lens_switch", "snapshot_restore", "headroom_promote")
@@ -165,6 +166,8 @@ class UndoKept:
             for e in steps:  # the same objects: a command that runs has them in its hands
                 if now.get(e["id"], e).get("left") != e.get("left") and e["label"].startswith("Command "):
                     now[e["id"]]["label"] = "A command"  # its words can be words of the file
+                    rev = now[e["id"]]["revert"]
+                    now[e["id"]]["revert"] = {**rev, **{key: dict.fromkeys(rev[key], "a command") for key in ("late", "late_too") if rev.get(key)}}
                 e.update(now.get(e["id"], {}))
             left = {} if k.agent_runs.forget(names, marks, before) else {"shelf": "what Undo keeps, in the state folder"}
             if n := len(k.shelf._damaged()):  # they may hold the only copy of other files, so they do not go with this one
@@ -221,7 +224,8 @@ class UndoKept:
     def _sign(e: Mapping[str, Any]) -> tuple[Any, ...]:
         """What of a step can change."""
         rev = e["revert"]
-        return (e.get("told"), e.get("lost"), e.get("run_seen"), json.dumps(e.get("run_kept")), json.dumps(rev.get("wrote")), len(rev.get("files") or ()), json.dumps(rev.get("rights")), json.dumps([e.get("left"), e.get("forgotten")]), e.get("head"), e["label"],
+        return (e.get("told"), e.get("lost"), e.get("run_seen"), json.dumps(e.get("run_kept")), json.dumps(rev.get("wrote")), len(rev.get("files") or ()), json.dumps(rev.get("rights")), json.dumps([e.get(key) for key in ("left", "forgotten", "goes_on", "late_left")]), e.get("head"), e["label"],
+                json.dumps([rev.get("late"), rev.get("late_too")]),
                 json.dumps([rev.get(key) for key in ("begun", "along", "dark", *FOLDERS)]), len(rev.get("active_bricks") or ()), len(rev.get("vault_bricks") or ()))
 
     def keep(self, look: bool = False) -> bool:
@@ -349,6 +353,8 @@ class UndoKept:
 
         e = {"id": str(said["id"]), "kind": str(said["kind"]), "label": str(said["label"]), "ts": float(said["ts"]), "reverted": False, "revert": {}}
         e.update({key: said[key] for key in KEYS if said.get(key) or key == "files" and key in said})
+        if runs := e.pop("goes_on", ()):  # KVDeck ended before these programs did
+            e["left"] = [*(e.get("left") or ()), *(f"{UNSEEN}{name}" for name in runs)]
         if e.get("lost"):
             return e
         rev = e["revert"] = back(said["revert"])

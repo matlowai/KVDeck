@@ -37,6 +37,7 @@ from kvlink import project_python, whose_code
 from kvlink.paths import without_dot_slash
 from kvlink.shown_name import name_meant, names_meant, shown_name
 from kvlink.studio import agent_shell, kept_texts, printed_lines, take_back
+from kvlink.studio.ran_on import grew
 from kvlink.studio.terminals import CommandOver
 from kvlink.studio.terminals import possible as terminals_possible
 from kvlink.studio.agent_runs import NOT_LOOKED_AT, OUTPUT, Run, Texts, whole
@@ -322,6 +323,8 @@ class CodingToolbox:
         self.last_read_hashes: dict[str, str] = {}
         self._knows: dict[str, str] = {}  # the text that the model had last of a file, or made itself, as a hash. "": the file was gone
         self._has_loaded = False  # the loaded files stand in front of this model
+        self.step_began = 0  # the last one that can write
+        self.looked: tuple[int, Any] = 0, None  # when the last picture after a step was begun, and what KVDeck itself writes since (`ran_on`)
         self._left_running: tuple[list[Any], Optional[_Picture]] = [], None  # terminals of this agent in which something still ran, and the folder as it was then
         self._stood: dict[str, Optional[tuple[int, int]]] = {}  # the files that the model has, as they stood at the last look or when it was told. None: gone
         self.file_digests: dict[str, FileDigest] = {}
@@ -1285,6 +1288,7 @@ class CodingToolbox:
         prev_digest = self.file_digests.get(rel_posix) or compute_file_digest(rel_posix, cur_content)
         updated = beside["updated"] if beside else cur_content.replace(old_text, new_text, 1)
         expected_hash = beside["expected_hash"] if beside else cur_hash
+        self.kernel.agent_runs.ran_on.before_write(rel_posix, self.run)
         res = self.kernel.write_file(
             rel_posix,
             updated,
@@ -1365,6 +1369,7 @@ class CodingToolbox:
             if prev_content is not None
             else ""
         )
+        self.kernel.agent_runs.ran_on.before_write(rel_posix, self.run)
         try:
             res = self.kernel.write_file(
                 rel_posix,
@@ -1410,6 +1415,7 @@ class CodingToolbox:
         """How the project stands before a command, so that Undo knows what it changed."""
         writes = self.kernel.command_begins()
         snap = self._snapshot_stat()
+        self.kernel.agent_runs.ran_on.step_begins(self, snap, writes)
         self.stashes.before(command)
         if self.keys is not None:
             self.keys.look()
@@ -1418,13 +1424,16 @@ class CodingToolbox:
         meanwhile = self._meanwhile(was, snap, loaded) if was is not None else None
         known = {f for f in self._knows if not self._changed_by_others(f, self._text_now(f))}
         steps = self.kernel.steps_that_stand()
-        self._texts.note(snap)
-        return SimpleNamespace(snap=snap, known=known, loaded=loaded, meanwhile=meanwhile, steps=steps, saved=self.kernel.undo_stack[-1:], writes=writes,
-                               git=git_may_change(command, self.workspace_root) and git_state(self.workspace_root), began=time.time_ns())
+        self._texts.note(snap, self.kernel.agent_runs.ran_on.texts())
+        steps.update(logs := self.kernel.agent_runs.ran_on.goes_on_in(self))
+        self.step_began = time.time_ns()
+        return SimpleNamespace(snap=snap, known=known, loaded=loaded, meanwhile=meanwhile, steps=steps, logs=logs, saved=self.kernel.undo_stack[-1:], writes=writes,
+                               git=git_may_change(command, self.workspace_root) and git_state(self.workspace_root), began=self.step_began)
 
     def picture_after(self, since: Optional[_Picture] = None, used: Sequence[Any] = ()) -> _Picture:
         """The folder now. If something still runs in a terminal of this agent, the next look asks what it has changed since. `used`: just now."""
         still = [t for t in {id(t): t for t in (*self._left_running[0], *used)}.values() if agent_shell.works(t)]  # before the look, or its last change is missed
+        self.looked = time.time_ns(), self.kernel.command_begins()
         now = self._snapshot_stat(since=since)
         self._left_running = still, now if still else None
         return now
@@ -1446,10 +1455,12 @@ class CodingToolbox:
             if text is not None and ((f in before.snap or f in after) and after.get(f) != (state and state[:2]) or f in own and self._not_known(f, own[f][0])):
                 continue
             self._knows[f] = "" if text is None else _sha256_text(text)
-        newer = self.kernel.saved_since(before.saved).union(before.writes.files)
-        steps = {f: e for f, e in before.steps.items() if f not in newer and (self.run is None or e.get("run") == self.run.id)}
-        self.kernel.agent_runs.note_command(
-            command, self._texts, before.snap, after, before.began, steps, newer - own.keys(), self.run, before.git is not False and before.git != git_state(self.workspace_root), own, before.writes.names, before.writes.found)
+        with self.kernel.agent_runs.ran_on.notes:
+            newer = self.kernel.saved_since(before.saved).union(before.writes.files)
+            steps = {f: e for f, e in before.steps.items() if f not in newer and (self.run is None or e.get("run") == self.run.id)
+                     and (f not in before.logs or grew(self.workspace_root / f, self._texts.get(f)))}
+            self.kernel.agent_runs.note_command(
+                command, self._texts, before.snap, after, before.began, steps, newer - own.keys(), self.run, before.git is not False and before.git != git_state(self.workspace_root), own, before.writes.names, before.writes.found)
         told = [in_stash]
         with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):  # Git is slow or broken: what the command itself said counts more
             changed = {f for f in {*before.snap, *after} - theirs if before.snap.get(f) != after.get(f)}  # also pictures: `rescan` has only files with text
@@ -1619,6 +1630,8 @@ class CodingToolbox:
             codes = watch.over(exit_code, stdout_txt, cut_off=timed_out or self._stopped or self._end_now)
             exit_code = codes.code
             after_snap, rescan = self.look_after(cmd_str, before)
+            if shell is not None:
+                self.kernel.agent_runs.ran_on.step_ended(self, cmd_str, after_snap, shell, shell.left_at_once())
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         keys = {*keys, *stored_keys()}

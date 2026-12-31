@@ -311,7 +311,7 @@ class Elsewhere:
     def _kept_of(self, new: Mapping[str, float], on_disk: Mapping[str, bytes]) -> set[str]:
         """Of these files those of which Undo, a second try or the record of commands may have something."""
         k = self._k
-        if k._active_coding_runners or k.agent_runs._back is not None:  # they hold texts of their own
+        if k._active_coding_runners or k.agent_runs.ran_on._of or k.agent_runs._back is not None:  # they hold texts of their own
             return set(new)
         with k._lock:
             kept = {str(f) for e in k.undo_stack for f in (*k._files_before(e), *(e["revert"].get("wrote") or ()))}

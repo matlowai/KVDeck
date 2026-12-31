@@ -43,8 +43,8 @@ export function createNotices(doc = globalThis.document) {
     const words = at < 0 ? "" : box.children[at].firstChild.textContent;
     box.replaceChildren(...shown.map((notice) => {
       const row = doc.createElement("div");
-      const quiet = notice.button?.quiet; // one line; the code view says it in a place of its own
-      if (quiet) row.className = `notice-quiet${/\/agent\/changes\//.test(notice.button.call || "") ? " notice-run" : ""}`; // the list "Changes" says a run itself
+      const quiet = notice.button?.quiet; // one line, but for `whole`; the code view says it in a place of its own
+      if (quiet) row.className = `notice-quiet${notice.button.whole ? " notice-whole" : ""}${/\/agent\/changes\//.test(notice.button.call || "") ? " notice-run" : ""}`; // the list "Changes" says a run itself
       row.style.cssText =
         "display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-start;padding:10px 14px;border-radius:8px;background:#222;color:#fff;" +
         "border:1px solid #e0a030;font-size:13px;line-height:1.45;overflow-wrap:anywhere;";

@@ -141,14 +141,14 @@ def test_hidden_text_is_left_out_without_a_question(agent, kernel):  # noqa: F81
     assert "correct-horse-battery" not in got["raw_text"] and "fine" in got["raw_text"] and not [a for a in agent.asked if a[0] != "term.run_command"]
 
 
-def test_undo_takes_back_what_the_line_did_and_never_what_came_later(agent, kernel, tmp_path):  # noqa: F811
+def test_undo_takes_back_what_the_line_did_and_leaves_what_came_later(agent, kernel, tmp_path):  # noqa: F811
     use(agent, type=f"echo 'A = 2' > src/a.py; (until [ -e {tmp_path}/go ]; do sleep .05; done; echo 'B = 9' > src/b.py) & ")
     (tmp_path / "go").write_text("")
     until(lambda: text(kernel, "b") == "B = 9\n", "it was not written")
     use(agent)
-    assert {f["path"] for f in kernel.agent_runs.waiting()["files"]} == {"src/a.py"}
+    assert {f["path"]: "late" in f for f in kernel.agent_runs.waiting()["files"]} == {"src/a.py": False, "src/b.py": True}
     kernel.agent_runs.end(agent.run)
-    assert kernel.agent_runs.undo_files(["src/a.py"])["ok"] and text(kernel, "a") == "A = 1\n" and text(kernel, "b") == "B = 9\n"
+    assert kernel.agent_runs.undo(agent.run.id)["ok"] and text(kernel, "a") == "A = 1\n" and text(kernel, "b") == "B = 9\n"
 
 
 def test_the_model_can_call_it(kernel):  # noqa: F811

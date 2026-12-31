@@ -16,7 +16,9 @@ export function createChanges({ call = requestJson, say = showToast } = {}) {
   const tell = () => listeners.forEach((fn) => fn());
   async function decide(what, files) {
     try {
-      const res = await call(`${AT}/${what}`, { method: "PUT", body: { files } });
+      // What perhaps the person did goes only as it was shown (`late`, with the mark of its text)
+      const late = Object.fromEntries(now.files.filter((f) => f.late && files.includes(f.path)).map((f) => [f.path, f.mark]));
+      const res = await call(`${AT}/${what}`, { method: "PUT", body: { files, ...(what === "undo" && Object.keys(late).length ? { late } : {}) } });
       if (res.text) say(res.text);
     } catch (err) {
       say(err.message, true);
@@ -58,12 +60,12 @@ export const heldBack = (row, works) => (works ? "The agent is still at work. St
 function rowHtml(row, from, chosen, works) {
   const name = row.path.split("/").pop();
   const dir = row.path.slice(0, -name.length - 1);
-  const what = row.clash ? "conflict" : row.was ? `was ${row.was}` : row.gone ? "deleted" : row.new ? "new" : "";
+  const what = [row.clash ? "conflict" : row.was ? `was ${row.was}` : row.gone ? "deleted" : row.new ? "new" : "", row.late ? "or by you" : ""].filter(Boolean).join(", ");
   const counts = `<span class="diff-add">+${row.added}</span> <span class="diff-del">-${row.removed}</span>`;
   return `<div class="change-row${chosen === `${from} ${row.path}` ? " is-active" : ""}">
     <button type="button" class="change-open" data-change="${escapeHtml(row.path)}" data-from="${from}" title="${escapeHtml(row.path)}"${chosen === `${from} ${row.path}` ? ' aria-current="true"' : ""}>
       <span class="change-name">${escapeHtml(name)} <span class="code-tab-from">${escapeHtml(dir)}</span></span>${what ? `<span class="change-what">${escapeHtml(what)}</span>` : ""}<span class="change-counts">${counts}</span></button>
-    ${from === "agent" ? button("undo", row.path, "Undo what the agent did here", "↶", heldBack(row, works)) + button("keep", row.path, "Keep it", "✓") : ""}</div>`;
+    ${from === "agent" ? button("undo", row.path, row.late ? `Undo it. ${row.late}` : "Undo what the agent did here", "↶", heldBack(row, works)) + button("keep", row.path, "Keep it", "✓") : ""}</div>`;
 }
 
 /**
@@ -87,7 +89,7 @@ function rowsHtml(all, from, chosen, works, command) {
 export function changesHtml(list, chosen = "", { git = false } = {}) {
   const files = list.files();
   const works = list.works();
-  const back = files.filter((f) => !f.held);
+  const back = files.filter((f) => !f.held && !f.late);
   const command = new Set(files.filter((f) => f.command).map((f) => f.path));
   const all = files.length ? `<button type="button" class="change-all" data-undo-all${works || !back.length ? " disabled" : ""}>Undo all</button><button type="button" class="change-all" data-keep-all>Keep all</button>` : "";
   const parts = [`<div class="change-head"><span>By the agent${list.count() ? ` (${list.count()})` : ""}</span>${all}</div>`,
@@ -122,7 +124,7 @@ export function wireChanges(host, list, { choose, look, edit = () => {} }) {
     else if ("keep" in d) list.keep([d.keep]);
     else if ("undo" in d) list.undo([d.undo]);
     else if ("keepAll" in d) list.keep(list.files().map((f) => f.path));
-    else if ("undoAll" in d) list.undo(list.files().filter((f) => !f.held).map((f) => f.path));
+    else if ("undoAll" in d) list.undo(list.files().filter((f) => !f.held && !f.late).map((f) => f.path)); // `late`: the person may have done it, so only with a press of its own
     else if ("edit" in d) edit(d.edit);
   });
 }
@@ -156,7 +158,7 @@ export function createDiffPane(host, list) {
     shown = key;
     const off = row ? heldBack(row, list.works()) : "";
     host.innerHTML = `<div class="split-pane-toolbar"><span class="mono muted-xs change-path" title="${escapeHtml(path)}">${escapeHtml(path)}</span><span class="change-tools">
-      ${row ? `<button type="button" class="btn btn-secondary btn-xs" data-undo="${escapeHtml(path)}" title="${escapeHtml(off || "Take back what the agent did to this file")}"${off ? " disabled" : ""}>Undo</button>
+      ${row ? `<button type="button" class="btn btn-secondary btn-xs" data-undo="${escapeHtml(path)}" title="${escapeHtml(off || row.late || "Take back what the agent did to this file")}"${off ? " disabled" : ""}>Undo</button>
       <button type="button" class="btn btn-secondary btn-xs" data-keep="${escapeHtml(path)}">Keep</button>` : ""}
       ${texts.now === null ? "" : `<button type="button" class="btn btn-secondary btn-xs" data-edit="${escapeHtml(path)}">Open in the editor</button>`}</span></div><div class="change-text"></div>`;
     const place = host.querySelector(".change-text");
