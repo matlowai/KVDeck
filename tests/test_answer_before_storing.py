@@ -369,8 +369,9 @@ def test_a_note_and_a_renamed_file_do_not_wait_for_each_other(k) -> None:
 
 
 def free_while(k: StudioKernel, what: Any) -> list[bool]:
-    """Whether another thread gets the kernel's lock, as each request of the page needs it, each time that `what` has something stored."""
-    free: list[bool] = []
+    """Whether another thread gets the kernel's lock, as each request of the page needs it, each time that `what` has something stored.
+    Not what KVDeck stores beside it in the quiet time after an answer, which on a slow computer falls into the same moment."""
+    free, mine = [], threading.current_thread()
 
     def look() -> list[Any]:
         got = k._lock.acquire(timeout=0.5)
@@ -379,6 +380,8 @@ def free_while(k: StudioKernel, what: Any) -> list[bool]:
         return [got]
 
     def sync(*_: Any, **__: Any) -> dict[str, Any]:
+        if threading.current_thread() is not mine:
+            return {"ok": True}
         t, out = in_a_thread(look)
         t.join(5)
         free.extend(out)
