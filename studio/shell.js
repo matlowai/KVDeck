@@ -2051,6 +2051,38 @@ function renderGuardrails(st) {
     : `<div class="muted-label">No audit events recorded yet.</div>`;
 }
 
+// What the person can choose for a connected server or one of its tools. The values are those of older files.
+const MCP_CHOICES = { first: "Ask the first time", confirm: "Ask each time", auto: "Run without asking", deny: "Off" };
+const MCP_STATES = { off: "not connected", starting: "starting", dead: "ended, starts again at the next call", failed: "did not start" };
+
+function mcpServerHtml(s) {
+  const options = (now, first = "") => first + Object.entries(MCP_CHOICES).map(([v, label]) => `<option value="${v}"${v === now ? " selected" : ""}>${label}</option>`).join("");
+  const own = s.tools.filter((t) => t.choice).length, ruled = s.tools.filter((t) => t.rule).length;
+  return `
+    <div class="brick-card">
+      <div class="brick-card-top">
+        <span class="brick-title">${esc(s.name)} <span class="badge">${esc(s.transport)}</span></span>
+        <span class="badge ${s.connected ? "badge-emerald" : "badge-warn"}">${s.connected ? `${s.tool_count} tools` : esc(MCP_STATES[s.state] || s.state)}</span>
+      </div>
+      ${s.error && !s.connected ? `<div class="muted-label" style="color:var(--danger);white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto;" tabindex="0">${esc(s.error)}</div>` : ""}
+      ${s.says ? `<div class="muted-label" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto;" tabindex="0">${esc(s.says)}</div>` : ""}
+      <label class="muted-label" style="display:block;margin-top:6px;">Its tools
+        <select class="select-compact" data-mcp-policy="${esc(s.id)}">${options(s.default_policy)}</select></label>
+      <div class="muted-label">With "Ask the first time" a tool that the server marks as reading runs at once.</div>
+      ${ruled ? `<div class="muted-label">Your rules in .kvstudio/guardrails.json (mcp_policy) decide about ${ruled} of its tools, whatever you choose here.</div>` : ""}
+      ${s.tools.length ? `<details data-mcp-tools="${esc(s.id)}"><summary class="muted-label">Single tools${own ? ` (${own} with a choice of its own)` : ""}</summary>
+        ${s.tools.map((t) => `<label class="muted-label" style="display:flex;justify-content:space-between;gap:6px;margin-top:4px;"><span style="overflow-wrap:anywhere;">${esc(t.raw_name)}${t.reads ? " (reads)" : ""}</span>
+          <select class="select-compact" data-mcp-policy="${esc(s.id)}" data-mcp-tool="${esc(t.raw_name)}">${options(t.choice, `<option value="">As the server</option>`)}</select></label>`).join("")}</details>` : ""}
+      <label class="muted-label" style="display:block;margin-top:6px;"><input type="checkbox" data-mcp-at-start="${esc(s.id)}"${s.enabled ? " checked" : ""} /> Start with KVDeck</label>
+      ${s.enabled && s.left_off ? `<div class="muted-label">You disconnected it, so it stays off until you press Connect.</div>` : ""}
+      <div class="brick-card-meta" style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
+        ${s.state === "off" || s.state === "failed" ? "" : `<button type="button" class="btn btn-xs" data-mcp-disconnect="${esc(s.id)}">Disconnect</button>`}
+        ${s.connected || s.state === "starting" ? "" : `<button type="button" class="btn btn-xs btn-accent" data-mcp-connect="${esc(s.id)}">Connect</button>`}
+        <button type="button" class="btn btn-xs btn-danger" data-mcp-remove="${esc(s.id)}">Remove</button>
+      </div>
+    </div>`;
+}
+
 function renderMcpAndDiscovery(st) {
   const servers = st.mcpServers || [];
   const cntEl = $("#mcp-client-count");
@@ -2058,48 +2090,27 @@ function renderMcpAndDiscovery(st) {
 
   const srvHost = $("#mcp-servers-list");
   if (srvHost) {
-    srvHost.innerHTML = servers.length
-      ? servers
-          .map(
-            (s) => `
-          <div class="brick-card">
-            <div class="brick-card-top">
-              <span class="brick-title">${esc(s.name)} <span class="badge">${esc(s.transport)}</span></span>
-              <span class="badge ${s.connected ? "badge-emerald" : "badge-warn"}">${s.connected ? `${s.tool_count} tools` : "offline"}</span>
-            </div>
-            ${s.error ? `<div class="muted-label" style="color:var(--danger);">${esc(s.error)}</div>` : ""}
-            <div class="brick-card-meta" style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px;">
-              ${
-                s.connected
-                  ? `<button type="button" class="btn btn-xs" data-mcp-disconnect="${esc(s.id)}">Disconnect</button>`
-                  : `<button type="button" class="btn btn-xs btn-accent" data-mcp-connect="${esc(s.id)}">Connect</button>`
-              }
-              <button type="button" class="btn btn-xs btn-danger" data-mcp-remove="${esc(s.id)}">Remove</button>
-            </div>
-          </div>
-        `
-          )
-          .join("")
-      : `<div class="muted-label">No external MCP servers connected yet.</div>`;
-
-    srvHost.querySelectorAll("[data-mcp-connect]").forEach((b) => {
-      b.addEventListener("click", async () => {
-        await sdk.mcpClient.connect(b.dataset.mcpConnect);
+    const html = servers.map(mcpServerHtml).join("") || `<div class="muted-label">No external MCP servers connected yet.</div>`;
+    if (srvHost.dataset.shown !== html) { // else an open list closes, and a choice that is just being made is lost, whenever anything happens in Studio
+      const open = new Set([...srvHost.querySelectorAll("details[open]")].map((d) => d.dataset.mcpTools));
+      srvHost.dataset.shown = html;
+      srvHost.innerHTML = html;
+      srvHost.querySelectorAll("details").forEach((d) => (d.open = open.has(d.dataset.mcpTools)));
+      const on = (what, event, act) => srvHost.querySelectorAll(`[${what}]`).forEach((el) => el.addEventListener(event, async () => {
+        try {
+          await act(el);
+        } catch (err) {
+          showBreadcrumb(`That did not work: ${err.message}`);
+          srvHost.dataset.shown = "";
+        }
         await sdk.refreshState();
-      });
-    });
-    srvHost.querySelectorAll("[data-mcp-disconnect]").forEach((b) => {
-      b.addEventListener("click", async () => {
-        await sdk.mcpClient.disconnect(b.dataset.mcpDisconnect);
-        await sdk.refreshState();
-      });
-    });
-    srvHost.querySelectorAll("[data-mcp-remove]").forEach((b) => {
-      b.addEventListener("click", async () => {
-        await sdk.mcpClient.remove(b.dataset.mcpRemove);
-        await sdk.refreshState();
-      });
-    });
+      }));
+      on("data-mcp-connect", "click", (b) => sdk.mcpClient.connect(b.dataset.mcpConnect));
+      on("data-mcp-disconnect", "click", (b) => sdk.mcpClient.disconnect(b.dataset.mcpDisconnect));
+      on("data-mcp-remove", "click", (b) => sdk.mcpClient.remove(b.dataset.mcpRemove));
+      on("data-mcp-policy", "change", (el) => sdk.mcpClient.setPolicy(el.dataset.mcpPolicy, el.dataset.mcpTool || "", el.value));
+      on("data-mcp-at-start", "change", (el) => sdk.mcpClient.atStart(el.dataset.mcpAtStart, el.checked));
+    }
   }
 
   const pd = st.progressiveDiscovery || null;
@@ -2195,7 +2206,7 @@ function renderApprovalsChrome(st) {
     pending: st.pendingApprovals || [],
     yes: st.yesForRun || [],
     hidden: "hidden",
-    answer: (a, { approved, forRun }) => sdk.events.resolveApproval(a.id, a.call_id, a.args_sha256, approved, forRun).then(() => sdk.refreshState()),
+    answer: (a, { approved, forRun, keep }) => sdk.events.resolveApproval(a.id, a.call_id, a.args_sha256, approved, forRun, keep).then(() => sdk.refreshState()),
     askAgain: (runId, reading) => sdk.events.askAgain(runId, reading).then(() => sdk.refreshState()),
   });
 }
@@ -3054,7 +3065,7 @@ function wireEvents() {
     ev.preventDefault();
     const name = ($("#mcp-srv-name")?.value || "").trim();
     const transport = $("#mcp-srv-transport")?.value || "stdio";
-    const policy = $("#mcp-srv-policy")?.value || "confirm";
+    const policy = $("#mcp-srv-policy")?.value || "first";
     const target = ($("#mcp-srv-target")?.value || "").trim();
     if (!name || !target) {
       showBreadcrumb("Enter both MCP server name and command/URL");
@@ -3074,7 +3085,7 @@ function wireEvents() {
       showBreadcrumb(
         res?.server?.connected
           ? `Connected MCP server "${name}" (${res.server.tool_count} tools)`
-          : `Saved MCP server "${name}" (${res?.server?.error || "disconnected"})`
+          : res?.server?.state === "starting" ? `MCP server "${name}" is still starting` : `Saved MCP server "${name}" (${res?.server?.error || "disconnected"})`
       );
       await sdk.refreshState();
     } catch (err) {

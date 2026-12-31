@@ -1,4 +1,4 @@
-"""Files that hold a former default as if somebody had chosen it: the rules, and at the end the brake for thinking.
+"""Files that hold a former default as if somebody had chosen it: the rules, those for connected tools, and at the end the brake for thinking.
 
 Rules files from before agents could write in the whole project.
 
@@ -47,6 +47,18 @@ def agent_writes(default: str, old: bool) -> str:
         + "Agents write in this project without asking, and Undo takes it back. They ask before files that run by themselves later, "
         "such as .vscode, git hooks and CI. To be asked before each write, choose ro."
     )
+
+
+_SHIPPED_FOR_MCP = {"default_tool_mode": "confirm", "allowed_auto_tools": ["list_tables", "describe_schema", "get_issue"]}
+
+
+def without_old_mcp_rule(rules: Mapping[str, Any]) -> dict[str, Any]:
+    """The rules without the question before each connected tool that KVDeck shipped until December 31, 2026 and wrote into every rules file: nobody
+    chose it, and no choice on the page could end it. Whoever changed one of the two, or added something, keeps what the file says."""
+    own = rules.get("mcp_policy")
+    if not isinstance(own, Mapping) or {k: v for k, v in own.items() if k != "default_tool_ttl_turns"} != _SHIPPED_FOR_MCP:  # that one has nothing to do with asking
+        return dict(rules)
+    return {**rules, "mcp_policy": {k: v for k, v in own.items() if k not in _SHIPPED_FOR_MCP}}
 
 
 BRAKE_MARK = "loop_breaker_default"  # in a settings file: the shipped mode of the KVDeck that wrote it

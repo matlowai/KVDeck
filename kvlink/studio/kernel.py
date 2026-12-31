@@ -501,7 +501,7 @@ def _files_itself(brick: Mapping[str, Any]) -> list[str]:
 # for example a file of another computer, so nothing is noted for it.
 READING_TOOLS = frozenset((
     "read_file", "read_workspace_file", "edit_file", "grep_code", "mem.search", "mem_search", "kv.mount_subdoc", "kv.scout_blindspots", "spawn_subagent",
-    "kv_mount_file", "kv_excise_range",
+    "kv_mount_file", "kv_excise_range", "skills.load",
 ))
 
 
@@ -1024,6 +1024,8 @@ class StudioKernel:
             workspace_root=self.workspace_root,
             guardrails=self.guardrails,
             auto_persist=self.auto_persist,
+            longest_s=lambda: self.config_store.get("connected_tool_minutes") * 60.0 or None,
+            changed=lambda server_id: self.emit("state_sync", {"reason": "mcp_server", "server_id": server_id}),
         )
         self.tool_registry = StudioToolRegistry(self, mcp_client=self.mcp_client)
         self._hydrate_persisted_threads()
@@ -14184,14 +14186,15 @@ class StudioKernel:
         call_id: Optional[str] = None,
         args_sha256: Optional[str] = None,
         for_run: bool = False,
+        keep: str = "",
     ) -> dict[str, Any]:
         """Single-use human approval cryptographically bound to `(call_id, args_sha256)`. `for_run`: and a yes to the other commands
-        of the same run (`agent_runs`)."""
+        of the same run (`agent_runs`). `keep`: one of the question's `choices`, a yes that holds from now on (`connected_tools`)."""
         ok_tok, reason = self.guardrails.verify_human_request(headers)
         if not ok_tok:
             self.guardrails.record_audit("approval_resolve", "unknown", approval_id, "deny", reason)
             raise AccessDeniedByGuardrail(approval_id, reason, actor="unknown", mode="deny")
-        return self._resolve_approval(approval_id, approved, call_id, args_sha256, for_run)
+        return self._resolve_approval(approval_id, approved, call_id, args_sha256, for_run, keep=keep)
 
     def answer_as_the_person(self, approval_id: str, approved: bool, by: str) -> dict[str, Any]:
         """The answer of an agent that acts as the person. `pilots.Pilots` has asked whether it may."""
@@ -14200,7 +14203,7 @@ class StudioKernel:
         return self._resolve_approval(approval_id, approved, req.get("call_id"), req.get("args_sha256"), by=by)
 
     def _resolve_approval(
-        self, approval_id: str, approved: bool, call_id: Optional[str], args_sha256: Optional[str], for_run: bool = False, by: str = "",
+        self, approval_id: str, approved: bool, call_id: Optional[str], args_sha256: Optional[str], for_run: bool = False, by: str = "", keep: str = "",
     ) -> dict[str, Any]:
         rules = self.guardrails.rules_now()  # not under our lock, see `AgentRuns.let_read`
         with self._lock:
@@ -14227,10 +14230,13 @@ class StudioKernel:
             if approved and not by and req.get("reads"):  # an agent that answers for the person says yes to this one only
                 self.agent_runs.let_read(req["_reads_in"], req["reads"], rules)
             req["resolved_at"] = round(time.time(), 3)
-            ev = req.get("_event")
-            if ev:
-                ev.set()
 
+        try:
+            if approved and not by and keep in [c["id"] for c in req.get("choices") or ()]:  # an agent that answers for the person says yes to this one only
+                req["_keep"](keep)
+        finally:
+            if ev := req.get("_event"):  # behind it: the next call must find it kept
+                ev.set()
         self.guardrails.record_audit(
             "approval_resolve",
             "human",
@@ -14376,6 +14382,9 @@ class StudioKernel:
         if eff_view.principal == "agent":
             arguments = names_meant(arguments, self.workspace_root, PATH_ARGUMENTS)
         tier = self.guardrails.get_webmcp_tier(tool_name)
+        connected = tool_name.startswith("mcp.")  # the one question for these, also on hidden files, is asked in `connected_tools`
+        if connected and tier != "deny":
+            tier = "auto"
         call_id = f"call_{uuid.uuid4().hex[:10]}"
         args_hash = canonical_args_sha256(arguments)
 
@@ -14435,7 +14444,7 @@ class StudioKernel:
             }
 
         # Inspect ALL path-like & entity-id arguments under CallerView BEFORE approval/dispatch!
-        arg_err = self._check_tool_arguments_under_view(tool_name, arguments, eff_view)
+        arg_err = None if connected else self._check_tool_arguments_under_view(tool_name, arguments, eff_view)
         if arg_err is not None:
             return {
                 "ok": False,
@@ -15168,8 +15177,10 @@ class StudioKernel:
         arguments: Mapping[str, Any],
         *,
         timeout_s: float = A_YES_WAITS_S,
+        shown: Optional[Mapping[str, Any]] = None,
     ) -> bool:
-        """Route a Coding Agent or External MCP tool call cleanly through `#approval-chrome`."""
+        """Route a Coding Agent or External MCP tool call cleanly through `#approval-chrome`. `shown`: the words of the question (`says`, `why`)
+        and answers beside no and yes (`choices`), if they are not known from the tool."""
         if (run := self.agent_runs.current()) is not None and run.gate is not None:
             return run.gate(tool_name, arguments)  # a helper asks the agent that started it
         call_id = f"call_{uuid.uuid4().hex[:8]}"
@@ -15203,11 +15214,12 @@ class StudioKernel:
                 elif where := self.agent_runs.git_starts(str(args_dict.get("command") or "")):
                     record["why"] = f"Git can start a program here that {where} brings along. A yes holds for Git there until KVDeck ends."
                     record["_git_in"] = where
-        elif stays and tool_name == agent_runs.OUTPUT:
+        elif tool_name == agent_runs.OUTPUT and (stays or run is None and stopping.current() is not None):  # the second: a connected tool in the chat of the page
             reads = list(args_dict["holds text of"])
             record["why"] = agent_runs.until_it_ends(reads)
-        if run is not None and reads:
-            record.update(reads=reads, _reads_in=run.id)
+        if reads:
+            record.update(reads=reads, _reads_in=run.id if run is not None else stopping.current())
+        record.update(shown or {})
         with self._lock:
             self.pending_approvals[approval_id] = record
         self.emit("approval_required", {
@@ -20791,6 +20803,7 @@ class StudioKernel:
     def close(self) -> None:
         """Evict mounted KV bricks (best-effort) and release Studio resources cleanly on shutdown."""
         self.agent_runs.ran_on.close()
+        self.mcp_client.close()
         self.terminals.close_all()
         self.read_ahead.stop()
         self.thought_sums.close()

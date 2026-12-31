@@ -8555,6 +8555,9 @@ button.pill-status {
   grid-template-columns: 1fr 1fr;
   gap: 5px;
 }
+.mcp-add-row select {
+  min-width: 0;
+}
 
 .timetravel-banner {
   display: flex;

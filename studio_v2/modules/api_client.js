@@ -427,7 +427,7 @@ export const api = {
     return requestJson("/api/studio/agent/ask_again", { method: "POST", body: { run_id: runId, reading } });
   },
 
-  resolveApproval({ approvalId, callId = null, argsSha256 = null, approved = false, forRun = false } = {}) {
+  resolveApproval({ approvalId, callId = null, argsSha256 = null, approved = false, forRun = false, keep = "" } = {}) {
     return requestJson("/api/studio/approval", {
       method: "POST",
       body: {
@@ -436,6 +436,7 @@ export const api = {
         args_sha256: argsSha256,
         approved: Boolean(approved),
         ...(forRun ? { for_run: true } : {}),
+        ...(keep ? { keep } : {}),
       },
     });
   },

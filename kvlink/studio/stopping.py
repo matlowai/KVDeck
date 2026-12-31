@@ -42,6 +42,8 @@ class Answer:
         self.over = threading.Event()
         self.ended = False  # not the person stopped it: KVDeck itself is ending
         self.mailbox = mailbox.Mailbox()  # what the person writes to it while it works
+        self.may_read: frozenset[str] = frozenset()  # hidden files that the person lets the model read in it, in the chat of the page. A run keeps its own (`agent_runs.Run`)
+        self.rules = ""  # those of the moment in which the person said so
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._sockets: list[socket.socket] = []
@@ -214,28 +216,6 @@ def urlopen(req: urllib.request.Request, timeout: float, *handlers: Any) -> Any:
             return super().do_open(noted(http_class), req, **kw)
 
     return urllib.request.build_opener(*handlers, Http, Https).open(req, timeout=timeout)
-
-
-def leave_behind(call: Callable[[], Any]) -> Any:
-    """`call()`, but Stop does not wait for it: a program outside of KVDeck may take minutes and has no way to be told."""
-    if current() is None:
-        return call()
-    ready, out = threading.Event(), {}
-
-    def run() -> None:
-        try:
-            out["result"] = call()
-        except BaseException as exc:
-            out["error"] = exc
-        ready.set()
-
-    threading.Thread(target=run, name="outside-tool", daemon=True).start()
-    while not ready.is_set():
-        wait(ready, 3600.0)
-        check()
-    if "error" in out:
-        raise out["error"]
-    return out["result"]
 
 
 # The mark of a stopped answer: `stopped` in its receipt.

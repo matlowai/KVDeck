@@ -1927,7 +1927,7 @@ class KVOSPolicy:
         body = str(result.get("raw_text") or result.get("summary") or json.dumps(with_shown_names(result), ensure_ascii=False))
         self.round_trace.append(f"[TOOL_RESULT {tname}] {cut_at_line(body, 1600, of='this result')}")
         told = changed_files_told(self._changed_by_command(result)) if tname == "terminal" else ""
-        self._append_tail_tool_result(tool_call_id, tname, cut_at_line(body, self._output_chars(3500), of="this result", more="Narrow the pattern to see them." if tname == "grep_code" else "") + told)
+        self._append_tail_tool_result(tool_call_id, tname, cut_at_line(body, self._output_chars(3500), of="this result", more="Narrow the pattern to see them." if tname == "grep_code" else "Ask the tool for less." if tname.startswith("mcp.") else "") + told)
 
     def record_parse_errors(self, errors: Sequence[str]) -> None:
         if errors:

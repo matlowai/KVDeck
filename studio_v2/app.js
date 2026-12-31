@@ -235,11 +235,11 @@ function renderApprovalsChrome() {
   renderApprovals(host, {
     pending,
     yes: state.studioState?.yesForRun || [],
-    answer: async (a, { approved, forRun }) => {
+    answer: async (a, { approved, forRun, keep }) => {
       try {
-        const res = await api.resolveApproval({ approvalId: a.id || a.approval_id, callId: a.call_id || null, argsSha256: a.args_sha256 || null, approved, forRun });
+        const res = await api.resolveApproval({ approvalId: a.id || a.approval_id, callId: a.call_id || null, argsSha256: a.args_sha256 || null, approved, forRun, keep });
         if (!res || res.ok === false) throw new Error(res?.error || "Approval resolution rejected");
-        showToast(!approved ? "Not allowed" : !forRun ? (a.reads ? "Allowed until this answer ends" : "Allowed once") : !a.asks ? "Commands of this run are allowed"
+        showToast(!approved ? "Not allowed" : keep ? "Allowed from now on. You can change it on the older page, under External MCP Client Servers" : !forRun ? (a.reads ? "Allowed until this answer ends" : "Allowed once") : !a.asks ? "Commands of this run are allowed"
           : a.asks.all === "Yes for this session" ? "Allowed until this agent ends" : "Allowed for this run");
         await refreshLightState();
       } catch (err) {

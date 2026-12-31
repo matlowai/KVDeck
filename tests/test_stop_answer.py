@@ -386,20 +386,6 @@ def test_an_open_question_is_answered_with_no(studio: Studio, model: Model, monk
     assert not studio.kernel.get_state()["pendingApprovals"] and studio.turns()[0]["assistant"] == "May I?"
 
 
-def test_a_program_outside_is_left_behind() -> None:
-    answers, go = stopping.Answers(), threading.Event()
-    with answers.begin("t") as answer:
-        assert stopping.leave_behind(lambda: 3) == 3
-        with pytest.raises(KeyError):
-            stopping.leave_behind(lambda: {}["x"])
-        threading.Timer(0.1, answer.stop).start()
-        t0 = time.monotonic()
-        with pytest.raises(stopping.Stopped):
-            stopping.leave_behind(lambda: go.wait(20))
-        assert time.monotonic() - t0 < 2
-    go.set()
-
-
 def test_a_step_that_cannot_be_interrupted(studio: Studio, model: Model, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(stopping, "WAIT_S", 0.2)
     go, begun = threading.Event(), threading.Event()

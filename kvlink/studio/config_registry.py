@@ -362,6 +362,19 @@ CONFIG_FIELDS: tuple[ConfigField, ...] = (
         ),
     ),
     ConfigField(
+        key="connected_tool_minutes",
+        group="agent",
+        label="Longest time for one call of a connected tool",
+        kind="float",
+        default=10.0,
+        min_value=0,
+        unit="minutes",
+        description=(
+            "For tools of MCP servers. After that the model hears that no answer came, and goes on. A step in a browser or a database can take minutes, and "
+            "without any limit a run with nobody there would stand still for ever if a server hangs. Empty or 0: no limit. Stop ends the waiting at any time."
+        ),
+    ),
+    ConfigField(
         key="swarm_max_workers",
         group="agent",
         label="Swarm Parallel Workers",

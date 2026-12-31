@@ -946,7 +946,7 @@ class CodingToolbox:
             # Unified Tool Registry: KV-OS discovery, mem.search, catalog.query, skills, Pi extensions, MCP client, Scouts & Subagents!
             reg = getattr(self.kernel, "tool_registry", None)
             if reg is not None:
-                unified = reg.dispatch_unified_tool("mem.search" if tname == "mem_search" else tname, a, actor=self.actor, view=self._view())
+                unified = reg.dispatch_unified_tool("mem.search" if tname == "mem_search" else tname, a, actor=self.actor, view=self._view(), box=self)
                 if unified is not None:
                     return unified
             return {"ok": False, "tool": tname, "error": f"Unknown tool: {tname!r}"}
@@ -1135,18 +1135,19 @@ class CodingToolbox:
         return (not self.auto_approve_commands and self.kernel.guardrails.get_webmcp_tier("term.run_command") == "confirm"
                 and not (self.run is not None and self.run.auto and self.kernel.agent_runs.is_open(self.run)))
 
-    def _request_approval(self, tool: str, arguments: dict[str, Any]) -> bool:
+    def _request_approval(self, tool: str, arguments: dict[str, Any], shown: Optional[Mapping[str, Any]] = None) -> bool:
         self._asked = False  # in a second try, and when the time is over, nobody is
         if self.log is not None and self.log.second and tool != "term.run_command":
             return False
+        more = {"shown": shown} if shown else {}
         if self.turn_deadline is None:
             self._asked = True
-            return self.kernel.request_tool_approval_blocking(tool, arguments)
+            return self.kernel.request_tool_approval_blocking(tool, arguments, **more)
         asked = time.perf_counter()
         if self.turn_deadline <= asked:
             return False
         self._asked = True
-        approved = self.kernel.request_tool_approval_blocking(tool, arguments)  # it waits as long as without a limit: this time does not count
+        approved = self.kernel.request_tool_approval_blocking(tool, arguments, **more)  # it waits as long as without a limit: this time does not count
         waited = time.perf_counter() - asked
         self.waited_s += waited
         self.turn_deadline += waited

@@ -120,6 +120,8 @@ IFRAME_SKIN_CSP = (
 )
 
 
+A_CLICK_WAITS_S = 15.0  # so long "Connect" waits for a server. One that needs longer goes on starting, and the page hears when it is up
+
 VALID_KVCORE_LAYERS: tuple[str, ...] = (
     "01_soul",
     "02_episodic",
@@ -3682,6 +3684,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     call_id=body.get("call_id"),
                     args_sha256=body.get("args_sha256"),
                     for_run=body.get("for_run") is True,
+                    keep=str(body.get("keep") or ""),
                 )
                 if res.get("ok") and raw_approved:
                     aid = res["approval_id"]
@@ -5272,12 +5275,12 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     url=str(body.get("url") or ""),
                     headers=body.get("headers") if isinstance(body.get("headers"), dict) else None,
                     env=body.get("env") if isinstance(body.get("env"), dict) else None,
-                    default_policy=str(body.get("default_policy") or "confirm"),
+                    default_policy=str(body.get("default_policy") or ""),
                     server_id=body.get("server_id"),
                     project_id=body.get("project_id"),
                 )
                 if body.get("auto_connect", True):
-                    srv = self.kernel.mcp_client.connect_server(srv["id"])
+                    srv = self.kernel.mcp_client.connect_server(srv["id"], wait_s=A_CLICK_WAITS_S)
                 self.kernel.emit("state_sync", {"reason": "mcp_server_added", "server_id": srv["id"]})
                 self.send_json(200, {"ok": True, "server": srv})
             except ValueError as e:
@@ -5289,7 +5292,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
             try:
-                srv = self.kernel.mcp_client.connect_server(str(body.get("server_id") or ""))
+                srv = self.kernel.mcp_client.connect_server(str(body.get("server_id") or ""), wait_s=A_CLICK_WAITS_S)
                 self.kernel.emit("state_sync", {"reason": "mcp_server_connected", "server_id": srv["id"]})
                 self.send_json(200, {"ok": True, "server": srv})
             except KeyError as e:
@@ -5300,7 +5303,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if view.principal != "human":
                 self.send_json(403, {"ok": False, "error": "Human principal required", "code": "HUMAN_PRINCIPAL_REQUIRED"})
                 return
-            res = self.kernel.mcp_client.disconnect_server(str(body.get("server_id") or ""))
+            res = self.kernel.mcp_client.disconnect_server(str(body.get("server_id") or ""), by_person=True)
             self.kernel.emit("state_sync", {"reason": "mcp_server_disconnected", "server_id": res["server_id"]})
             self.send_json(200, res)
             return
@@ -5325,12 +5328,24 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 srv = self.kernel.mcp_client.set_tool_policy(
                     str(body.get("server_id") or ""),
                     str(body.get("tool_name") or ""),
-                    str(body.get("policy") or "confirm"),
+                    str(body.get("policy") or ""),
                 )
                 self.kernel.emit("state_sync", {"reason": "mcp_policy_updated", "server_id": srv["id"]})
                 self.send_json(200, {"ok": True, "server": srv})
             except (KeyError, ValueError) as e:
                 self.send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if path == "/api/studio/mcp/servers/at_start":
+            if view.principal != "human" or not isinstance(body.get("on"), bool):
+                self.send_json(400, {"ok": False, "error": "'on' is needed, true or false, from the person"})
+                return
+            try:
+                srv = self.kernel.mcp_client.set_at_start(str(body.get("server_id") or ""), body["on"])
+                self.kernel.emit("state_sync", {"reason": "mcp_at_start", "server_id": srv["id"]})
+                self.send_json(200, {"ok": True, "server": srv})
+            except KeyError as e:
+                self.send_json(404, {"ok": False, "error": str(e)})
             return
 
         if path == "/api/studio/agent/run":
@@ -6139,7 +6154,7 @@ def create_server(
     )
     kernel.default_max_tokens = enforce_thinking_max_tokens(default_max_tokens)
     kernel.deck.start()
-    return StudioHTTPServer(
+    srv = StudioHTTPServer(
         (host, port),
         kernel,
         tutorial_audio_default=tutorial_audio_default,
@@ -6154,6 +6169,8 @@ def create_server(
         mission_control_etm_seed=mission_control_etm_seed or os.environ.get("KVDECK_MISSION_CONTROL_ETM_SEED") or None,
         frame_origins=frame_origins,
     )
+    kernel.mcp_client.connect_at_start()
+    return srv
 
 
 def adapter_for(backend: str, wait_s: float = 2.5) -> str:

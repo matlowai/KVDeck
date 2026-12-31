@@ -46,7 +46,7 @@ from kvlink.shown_name import shown_name
 from kvlink.studio.cuts import state_folder
 from kvlink.studio.file_tags import HeadReader, plain_tag, settled
 from kvlink.studio.hidden_marks import HiddenMarks, beside
-from kvlink.studio.old_defaults import RULES_VERSION, agent_writes, without_old_default
+from kvlink.studio.old_defaults import RULES_VERSION, agent_writes, without_old_default, without_old_mcp_rule
 from kvlink.studio.runs_later import WHY, hooks_folder, runs_later
 from kvlink.switches import Switches
 
@@ -294,8 +294,6 @@ DEFAULT_WORKSPACE_POLICY: dict[str, Any] = {
         "deny": list(MANDATORY_DENY_WEBMCP),
     },
     "mcp_policy": {
-        "default_tool_mode": "confirm",
-        "allowed_auto_tools": ["list_tables", "describe_schema", "get_issue"],
         "default_tool_ttl_turns": 2,
     },
 }
@@ -1055,7 +1053,7 @@ class GuardrailsEngine:
 
     def _normalize_workspace_policy(self, raw: dict[str, Any]) -> dict[str, Any]:
         merged = copy.deepcopy(DEFAULT_WORKSPACE_POLICY)
-        raw, old = without_old_default(_checked(raw))
+        raw, old = without_old_default(without_old_mcp_rule(_checked(raw)))
         if self.workspace_root == Path.home() or self.workspace_root in Path.home().parents:
             merged["default_file_mode"] = "ro"  # everything that the person has is no project
             if old or self.old_default:
@@ -2212,6 +2210,19 @@ class GuardrailsEngine:
         if ns not in allowed:
             return False, f"Tool '{name}' outside skin's declared webmcp_namespace ({sorted(allowed)})"
         return True, "ok"
+
+    def get_mcp_rule(self, server_id: str, tool_name: str) -> str:
+        """What the rules say about a tool of a connected server: "deny", "confirm" (it asks each time) or nothing, and then the person's choice for it counts."""
+        with self._lock:
+            self._look_again()
+            rule = self._policy.get("mcp_policy") or {}
+        names = {tool_name, f"mcp.{server_id}.{tool_name}"}
+        if names.intersection(map(str, _as_list(rule.get("deny_tools"), "deny_tools"))):
+            return "deny"
+        mode = str(rule.get("default_tool_mode") or "auto").strip().lower()
+        if mode == "auto" or names.intersection(map(str, _as_list(rule.get("allowed_auto_tools"), "allowed_auto_tools"))):
+            return ""
+        return "deny" if mode == "deny" else "confirm"
 
     def get_default_tool_ttl(self) -> int:
         with self._lock:

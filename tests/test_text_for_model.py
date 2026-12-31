@@ -317,7 +317,7 @@ llama_adapter.py:LlamaCppAdapter._get_json
 llama_adapter.py:LlamaCppAdapter._post
 llama_adapter.py:LlamaCppAdapter.stream_completion
 mcp_client.py:_HttpMCPConnection.notify
-mcp_client.py:_HttpMCPConnection.request
+mcp_client.py:_HttpMCPConnection._ask
 pipeline_topology.py:_probe_ear_sidecar_health
 pipeline_topology.py:forward_ear_sidecar_reload
 pipeline_topology.py:probe_backend_endpoint

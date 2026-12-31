@@ -257,15 +257,15 @@ class AgentRuns:
             run.yes, run.auto = True, False
         return run is not None
 
-    def let_read(self, run_id: str, names: Collection[str], rules: str) -> None:
-        """The person has said yes to a question that named these hidden files. `rules`: `Guardrails.rules_now` from before that. It is not
-        asked for here: the kernel's lock is held, and who changes a rule holds that of the rules."""
-        if (run := self._now.get(run_id)) is not None:
+    def let_read(self, run_id: str | stopping.Answer, names: Collection[str], rules: str) -> None:
+        """The person has said yes to a question that named these hidden files. `run_id`: or the answer, in the chat of the page, which has no runs.
+        `rules`: `Guardrails.rules_now` from before that. It is not asked for here: the kernel's lock is held, and who changes a rule holds that of the rules."""
+        if (run := self._now.get(run_id) if isinstance(run_id, str) else run_id) is not None:
             run.may_read, run.rules = frozenset(names).union(run.may_read if run.rules == rules else ()), rules
 
-    def read_by_yes(self, run: Optional[Run]) -> frozenset[str]:
-        """The hidden files that the person lets the model read until this run ends. None as soon as a rule has changed."""
-        if run is None or not run.may_read or self.is_over(run) or run.rules != self.kernel.guardrails.rules_now():
+    def read_by_yes(self, run: Optional[Run | stopping.Answer]) -> frozenset[str]:
+        """The hidden files that the person lets the model read until this run, or this answer in the chat, ends. None as soon as a rule has changed."""
+        if run is None or not run.may_read or isinstance(run, Run) and self.is_over(run) or run.rules != self.kernel.guardrails.rules_now():
             return frozenset()
         return run.may_read
 
@@ -460,8 +460,9 @@ class AgentRuns:
         """What git shows without the changes of hidden files, except `may_have`. What stood in them once is not known by its text."""
         return self._output.without_changes(output, command, self._files, may_have)
 
-    def shows_hidden(self, output: str, hidden: Iterable[str], texts: Texts, run: Optional[Run], command: str = "", hides_keys: bool = False, keys_out: bool = False) -> list[str]:
-        """The hidden files whose text is in this output. What this run wrote into a file that models may see does not make it open."""
+    def shows_hidden(self, output: str, hidden: Iterable[str], texts: Texts, run: Optional[Run], command: str = "", hides_keys: bool = False, keys_out: bool = False,
+                     headings: bool = True) -> list[str]:
+        """The hidden files whose text is in this output. What this run wrote into a file that models may see does not make it open. `headings`: as in `HiddenOutput.shown`."""
         own = {f for e in self._steps(run.id) for f in _files_of(e)} | {*run.not_back} if run is not None else set()
 
         def stands_open(lines: Collection[str]) -> set[str]:
@@ -469,7 +470,7 @@ class AgentRuns:
             left = set(lines) - found
             return found | (in_last_commit(self.kernel.workspace_root, {f for f in own - set(hidden) if not in_built(f)}, left) if left and own else set())
 
-        return self._output.shown(output, sorted(hidden), stands_open, command, self._files, hides_keys, keys_out)
+        return self._output.shown(output, sorted(hidden), stands_open, command, self._files, hides_keys, keys_out, headings)
 
     def hidden_by_name(self, command: str) -> set[str]:
         """The hidden files that a command names itself: a yes to it is one to their text."""

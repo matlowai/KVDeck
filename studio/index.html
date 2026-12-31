@@ -289,12 +289,14 @@
                     <option value="http">Streamable HTTP</option>
                   </select>
                   <select id="mcp-srv-policy" class="select-compact" aria-label="Default MCP tool policy">
-                    <option value="confirm">confirm</option>
-                    <option value="auto">auto</option>
-                    <option value="deny">deny</option>
+                    <option value="first">Ask the first time</option>
+                    <option value="confirm">Ask each time</option>
+                    <option value="auto">Run without asking</option>
+                    <option value="deny">Off</option>
                   </select>
                 </div>
                 <input id="mcp-srv-target" class="input-compact" aria-label="MCP command or URL" placeholder="Command (npx ...) or http://... URL" />
+                <div class="muted-label">With "Ask the first time" a tool that the server marks as reading runs at once.</div>
                 <button id="btn-add-mcp-server" type="submit" class="btn btn-xs btn-accent">+ Connect MCP Server</button>
               </form>
               <div id="mcp-servers-list" class="brick-list" style="margin-top: 6px;"></div>

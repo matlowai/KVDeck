@@ -13,7 +13,7 @@ KV-Native Progressive Discovery:
   - The coding agent is told only what the project has beside its declared tools: connected MCP servers,
     extensions, and `SKILL.md`/`AGENTS.md` files. If there is nothing of the kind, nothing is said.
   - Full JSON schemas & `SKILL.md` bodies consume 0 prompt tokens until hydrated on demand into
-    ephemeral `T3` KV bricks via `tools.describe(...)` or `skills.load(...)`.
+    ephemeral `T3` KV bricks via `tools.describe(...)`; `skills.load(...)` gives the text of a skill.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from typing import Any, Mapping, Optional, Sequence
 from kvlink.paths import without_dot_slash
 from kvlink.join_table import estimate_tokens
 from kvlink.shown_name import name_behind, shown_name, with_shown_names
-from kvlink.studio import found_files, stopping
+from kvlink.studio import connected_tools, found_files
 from kvlink.studio.cut_note import cut_at_line
 
 try:
@@ -94,8 +94,8 @@ CORE_DISCOVERY_AND_KVOS_SPECS: list[dict[str, Any]] = [
     {
         "name": "skills.load",
         "group": "discovery",
-        "summary": "Mount a workspace SKILL.md or AGENTS.md body on demand as a KV brick.",
-        "schema": {"type": "object", "properties": {"name": {"type": "string"}, "tier": {"type": "string", "enum": ["T3", "T1"]}}, "required": ["name"]},
+        "summary": "Get the text of a skill (SKILL.md) or of a file with rules (AGENTS.md).",
+        "schema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
     },
     {
         "name": "mem.search",
@@ -336,7 +336,7 @@ class StudioToolRegistry:
             ]
         return {"skills": skills, "rules": rules}
 
-    def load_skill_brick(self, name: str, *, tier: str = "T3") -> dict[str, Any]:
+    def _skill_meant(self, name: str) -> Optional[dict[str, Any]]:
         key = str(name or "").strip()
         self.refresh_skills_and_rules()
         with self._lock:
@@ -354,8 +354,21 @@ class StudioToolRegistry:
                     if rv["name"].lower() == key.lower() or rv["path"].lower() == key.lower():
                         target = rv
                         break
+        return target
+
+    def skill_text(self, name: str, view: Optional[Any] = None) -> dict[str, Any]:
+        """The text of a skill or a rules file for a model, as `read_file` gives it: without what the person has cut out, and not if it is hidden."""
+        target = self._skill_meant(name)
         if target is None:
-            return {"ok": False, "error": f"Unknown skill or rule: {key!r}"}
+            return {"ok": False, "tool": "skills.load", "error": f"Unknown skill or rule: {str(name)!r}", "mutated_paths": []}
+        text, path = self.kernel.read_for_model(target["path"], view)
+        return {"ok": True, "tool": "skills.load", "path": path, "raw_text": f"### FILE: {shown_name(path)}\n{text}", "summary": f"Read {shown_name(path)}", "mutated_paths": []}
+
+    def load_skill_brick(self, name: str, *, tier: str = "T3") -> dict[str, Any]:
+        """For the button of the page: the file is loaded like any other."""
+        target = self._skill_meant(name)
+        if target is None:
+            return {"ok": False, "error": f"Unknown skill or rule: {str(name)!r}"}
         eff_tier = "T1" if str(tier or "T3").upper() == "T1" else "T3"
         try:
             mounted = self.kernel.mount_file(target["path"], tier=eff_tier, actor="agent")
@@ -461,7 +474,9 @@ class StudioToolRegistry:
             return True
         if self._ext_mgr is not None and (name[4:] if name.startswith("ext.") else name) in self._ext_mgr.tools:
             return True
-        return name.startswith("mcp.") and any(e["name"] == name for e in self.chat_tool_entries())
+        if not name.startswith("mcp.") or self.mcp_client is None:
+            return False
+        return any(e["name"] == name for e in self.chat_tool_entries()) or name.count(".") > 1 and self.mcp_client.is_starting(name.split(".", 2)[1])  # then its tools are not known yet
 
     def build_compact_directory(self, told: str = "") -> dict[str, Any]:
         """What this project has for the coding agent beside the tools that are declared to it. Nothing: an empty text.
@@ -479,7 +494,7 @@ class StudioToolRegistry:
         ) + sum(int(s.get("est_tokens") or 0) for s in sk["skills"])
 
         lines: list[str] = []
-        connected_mcp = [s for s in mcp_servers if s.get("connected")]
+        connected_mcp = [s for s in mcp_servers if s.get("connected") or s.get("state") == "dead"]  # the next call starts that one again
         if connected_mcp or exts["tools"]:
             lines.append("More tools are connected. `tools.search(query)` finds them, `tools.describe(names)` gives their arguments, then call them by name.")
         if connected_mcp:
@@ -594,10 +609,11 @@ class StudioToolRegistry:
         *,
         actor: str = "agent",
         view: Optional[Any] = None,
+        box: Optional[Any] = None,
     ) -> Optional[dict[str, Any]]:
         """Dispatch discovery, KV-OS, extension, or external MCP tools cleanly (returns None if core coding tool).
 
-        `view`: that of the conversation the model works for (`kernel.model_view`).
+        `view`: that of the conversation the model works for (`kernel.model_view`). `box`: the tools of the coding agent's run that calls.
         """
         tname = str(name or "").strip()
         args = dict(arguments or {})
@@ -622,7 +638,7 @@ class StudioToolRegistry:
                 "summary": f"{len(sk['skills'])} skills, {len(sk['rules'])} rules",
             }
         if tname == "skills.load":
-            return self.load_skill_brick(str(args.get("name") or ""), tier=str(args.get("tier") or "T3"))
+            return self.skill_text(str(args.get("name") or ""), view)
         if tname == "mem.search":
             eff_view = self.kernel.resolve_view(view, actor=actor)
             res = self.kernel.mem_search_query(str(args.get("query") or ""), top_k=int(args.get("top_k") or 8), skip=int(args.get("skip") or 0), view=eff_view)
@@ -722,19 +738,8 @@ class StudioToolRegistry:
 
         # External MCP tool (`mcp.<server_id>.<tool_name>`)
         if tname.startswith("mcp.") and self.mcp_client is not None:
-            parts = tname.split(".", 2)
-            if len(parts) == 3:
-                _, sid, raw_tool = parts
-                pol = self.mcp_client.effective_tool_policy(sid, raw_tool)
-                if pol == "deny":
-                    return {"ok": False, "tool": tname, "denied": True, "error": f"Denied by Studio MCP guardrails: {tname}"}
-                if pol == "confirm" and actor == "agent":
-                    # Gate cleanly through Shell-Chrome Approval Queue when running interactively
-                    if hasattr(self.kernel, "request_tool_approval_blocking"):
-                        approved = self.kernel.request_tool_approval_blocking(tname, args)
-                        if not approved:
-                            return {"ok": False, "tool": tname, "approval_required": True, "denied": True, "error": f"Human rejected MCP tool {tname}" if self.kernel.was_answered(tname, args) else f"Nobody answered the question whether {tname} may run. It was not run. That is not a no."}
-                return stopping.leave_behind(lambda: self.mcp_client.call_tool(sid, raw_tool, args))
+            if tname.count(".") > 1:
+                return connected_tools.use(self.kernel, self.mcp_client, tname, args, actor=actor, view=view, box=box)
 
         return None
 

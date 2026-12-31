@@ -38,6 +38,8 @@ from kvlink.studio.mcp_client import StudioMCPClientManager
 
 from .backend_discovery import compute_effective_max_tokens, query_max_model_len
 
+A_RELOAD_WAITS_S = 15.0  # so long `/mcp reload --connect` waits for each server, as "Connect" on the page. It goes on starting; `/mcp reload` finds it when it is up
+
 MCP_DOMAINS: tuple[str, ...] = ("git", "database", "browser", "docs", "ops", "custom")
 
 # Strictly TWO lean meta-tools (~120 tokens total regardless of 5 or 500 MCP tools!)
@@ -941,7 +943,7 @@ class MCPToolExpertRegistry:
                     server_id=srv["id"],
                     enabled=True,
                 )
-                self.client_manager.connect_server(srv["id"])
+                self.client_manager.connect_server(srv["id"], wait_s=A_RELOAD_WAITS_S)
             except Exception as exc:
                 with self._lock:
                     if srv["id"] in self._servers:

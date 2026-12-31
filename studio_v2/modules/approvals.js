@@ -1,7 +1,7 @@
 /**
  * Questions of an agent, and the lines that stand while a "Yes for this run" or a yes to read hidden files holds. Used by both pages of Studio.
  *
- * `answer(question, { approved, forRun })` and `askAgain(runId, reading)` send what was clicked; if they fail the buttons can be pressed again.
+ * `answer(question, { approved, forRun, keep })` and `askAgain(runId, reading)` send what was clicked; if they fail the buttons can be pressed again.
  */
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -9,6 +9,7 @@ const TOUCH = "min-height:44px;min-width:56px;padding:0 10px;";
 
 export function questionText(a) {
   if (a.asks) return { title: a.asks.title, body: a.asks.body }; // of an agent that uses this Studio, or a helper of one
+  if (a.says) return a.says; // a connected tool: the words come with the question
   const args = a.arguments || {};
   const tool = a.tool_name || a.name || "tool";
   if (tool === "term.use_terminal") return { title: `${args.agent} wants to use your ${args.terminal}, with your logins. Yes holds for this conversation`, body: String(args.command || "") };
@@ -40,13 +41,14 @@ export function approvalsHtml(pending, yes = []) {
       <strong style="overflow-wrap:anywhere;">${esc(title)}</strong>
       <pre tabindex="0" style="max-height:120px;overflow:auto;margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;">${esc(body)}</pre>
       ${lines > 6 || body.length > 600 ? `<div style="font-size:12px;opacity:.8;">${lines > 1 ? `${lines} lines` : `${body.length} characters`}. Scroll in the box to see all.</div>` : ""}
-      ${a.why ? `<div style="margin:6px 0;overflow-wrap:anywhere;">${esc(a.why)}${a.auto || a.run_id || a.reads ? "" : " So your yes for this run does not cover it."}</div>` : ""}
+      ${a.why ? `<div style="margin:6px 0;overflow-wrap:anywhere;">${esc(a.why)}${a.auto || a.run_id || a.reads || a.says ? "" : " So your yes for this run does not cover it."}</div>` : ""}
       ${a.asks?.note ? `<div style="margin:6px 0;overflow-wrap:anywhere;">${esc(a.asks.note)}</div>` : ""}
       <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;">
         ${its.length > 1 && its[0] === a ? button(a, "none", `No to all ${its.length}`, "btn-danger-ghost btn-danger") : ""}
         ${button(a, "no", "No", "btn-danger-ghost btn-danger")}
         ${a.run_id || a.asks?.all ? button(a, "run", esc(a.asks?.all || "Yes for this run"), "btn-secondary") : ""}
-        ${button(a, "yes", "Yes", "btn-primary btn-emerald")}
+        ${(a.choices || []).map((c) => button(a, `keep:${esc(c.id)}`, esc(c.label), "btn-secondary")).join("\n        ")}
+        ${button(a, "yes", a.choices ? "Yes, this time" : "Yes", "btn-primary btn-emerald")}
       </div>
     </div>`;
   })].join("");
@@ -73,7 +75,7 @@ export function renderApprovals(host, { pending = [], yes = [], hidden = "is-hid
   host.querySelectorAll("[data-apr]").forEach((btn) => {
     const a = pending.find((q) => String(q.id || q.approval_id) === btn.dataset.aprId), how = btn.dataset.apr;
     // What gives an agent from outside something is a press of the person, not of a script in the page.
-    on(btn, () => answer(a, { approved: how === "yes" || how === "run", forRun: how === "run" || how === "none" }), (ev) => how.startsWith("no") || !a?.asks || ev?.isTrusted !== false);
+    on(btn, () => answer(a, { approved: how === "yes" || how === "run" || how.startsWith("keep:"), forRun: how === "run" || how === "none", ...(how.startsWith("keep:") ? { keep: how.slice(5) } : {}) }), (ev) => how.startsWith("no") || !a?.asks || ev?.isTrusted !== false);
   });
   host.querySelectorAll("[data-apr-again]").forEach((btn) => on(btn, () => askAgain(btn.dataset.aprAgain, "aprReading" in btn.dataset)));
   if (here?.apr) [...host.querySelectorAll("[data-apr]")].find((b) => b.dataset.apr === here.apr && b.dataset.aprId === here.aprId)?.focus();

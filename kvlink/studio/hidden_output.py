@@ -370,14 +370,16 @@ class HiddenOutput:
 
     # --- all other output ---
 
-    def shown(self, output: str, hidden: Collection[str], stands_open: Open, command: str = "", files: Optional[CommandFiles] = None, hides_keys: bool = False, keys_out: bool = False) -> list[str]:
+    def shown(self, output: str, hidden: Collection[str], stands_open: Open, command: str = "", files: Optional[CommandFiles] = None, hides_keys: bool = False, keys_out: bool = False,
+              headings: bool = True) -> list[str]:
         """The hidden files whose text is in this output. By whole lines, and by the values of settings.
 
         What stands in a file that models may see is no secret (`.env.example`), nor is a plain word ("development") or an address on this
         computer, if the setting is not called a password, a key or the like. `command`, `files`: what git shows of an older version is told by
         the name that it prints, and what a hidden file holds that is too large to be read, by the name in the command. `hides_keys`: the texts of files that
         hold keys are taken out word by word, so these do not count. `keys_out`: this is what such files are looked for in after that. Then a line that
-        says nothing (`"enabled": true`) does not count."""
+        says nothing (`"enabled": true`) does not count. `headings`: whether one line of a few plain words (`Introduction`) counts, when it is all that is found
+        of a file. A value or a key always does, and so does every line of a file that is there to hold keys."""
         if not output.strip():
             return []
         self.note(hidden)
@@ -386,7 +388,7 @@ class HiddenOutput:
             if name not in self._said:
                 continue
             said = self._said[name][1]
-            hits = [key for key in said.keys if there.has(key)]
+            hits, plain = [key for key in said.keys if there.has(key)], set()
             for value, line in said.lines:
                 if keys_out and says_nothing(line):
                     continue
@@ -394,7 +396,9 @@ class HiddenOutput:
                     hits.append(value)
                 elif line and (line in there.lines or len(line) >= 20 and there.has(line)):
                     hits.append(line)
-            if hits and self._some_secret(hits, stands_open):
+                    if not headings and _HEADING.fullmatch(line) and not holds_keys(name):
+                        plain.add(line)
+            if hits and self._some_secret(hits, stands_open, plain.difference(value for value, _ in said.lines)):
                 found.add(name)
         if files is not None:
             found |= not_keys(self._by_git(output, command, files), hides_keys)
@@ -402,11 +406,14 @@ class HiddenOutput:
                 found |= self._unread.intersection(files.hidden_named(command))
         return sorted(found)
 
-    def _some_secret(self, hits: list[str], stands_open: Open) -> bool:
-        """Whether one of these lines stands in no file that models may see, and is no name of a file. A few first: mostly the first says it."""
+    def _some_secret(self, hits: list[str], stands_open: Open, plain: Collection[str] = ()) -> bool:
+        """Whether one of these lines stands in no file that models may see, and is no name of a file. A few first: mostly the first says it.
+        `plain`: lines of which one alone says nothing."""
         hits = sorted({h for h in hits if not (len(h) < 1000 and os.path.lexists(os.path.join(self.root, h)))}, key=len, reverse=True)
+        left: set[str] = set()
         for some in (hits[:8], hits[8:64], hits[64:]):
-            if some and set(some).difference(stands_open(some)):
+            left |= set(some).difference(stands_open(some)) if some else set()
+            if len(left) > 1 or left.difference(plain):
                 return True
         return False
 
@@ -591,6 +598,8 @@ _EVERYWHERE = re.compile(r"""(?:from\s+[\w.]+\s+)?import\s+[\w.*,{}( ]+(?:\s+fro
     |if\ __name__\ ==\ ['"]__main__['"]:|logger\ =\ logging\.getLogger\(__name__\)|(?:async\ )?def\ (?:main|__init__|setUp|tearDown)\([\w, ]*\)(?:\ ->\ \w+)?:|@(?:property|staticmethod|classmethod|dataclass|override)
     |(?:return|raise|except|continue|break|pass|else|finally|try)\b[\ :]*(?:None|True|False|self|NotImplementedError|Exception|ValueError|KeyError|OSError|RuntimeError|TypeError)?(?:\ as\ \w+)?(?:\(\))?[:;]?
     |['"]use\ strict['"];?|<!DOCTYPE\ html>|\W*(?:SPDX-License-Identifier|Licensed\ under\ the|Permission\ is\ hereby\ granted)\b.*""", re.X | re.I)
+# Up to three words ("Table of contents"), as a heading or in a list, in letters of which a word has several: in Chinese one "word" can be a whole sentence.
+_HEADING = re.compile(r"[\s#*=-]*[A-Za-zÀ-ӿ'’]+(?:[ -][A-Za-zÀ-ӿ'’]+){0,2}[\s#*=:.-]*")
 _NO_SECRET = re.compile(r"[A-Za-z]*|(?:[a-z]+://)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:/[a-z/]*)?")
 _SECRET = re.compile(r"key|token|secret|pass|pwd|cred|auth|private|salt|seed|pin|dsn", re.I)
 ONLY_NAMES = frozenset("echo printf ls test [ wc stat md5sum sha1sum sha256sum du".split())  # they do not show the text of the files that they name

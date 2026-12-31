@@ -1124,10 +1124,10 @@ export function createStudioSDK() {
       bringBack: (files) => apiFetch("/api/studio/kv/bring_back", { method: "POST", body: { files } }), // that left a full card
       undo: (eventId = null) => apiFetch("/api/studio/undo", { method: "POST", body: { event_id: eventId } }),
       askAgain: (runId, reading = false) => apiFetch("/api/studio/agent/ask_again", { method: "POST", body: { run_id: runId, reading } }), // the end of "Yes for this run", or only of the yes to read
-      resolveApproval: (approvalId, callId, argsSha256, approved, forRun = false) =>
+      resolveApproval: (approvalId, callId, argsSha256, approved, forRun = false, keep = "") =>
         apiFetch("/api/studio/approval", {
           method: "POST",
-          body: { approval_id: approvalId, call_id: callId, args_sha256: argsSha256, approved: Boolean(approved), ...(forRun ? { for_run: true } : {}) },
+          body: { approval_id: approvalId, call_id: callId, args_sha256: argsSha256, approved: Boolean(approved), ...(forRun ? { for_run: true } : {}), ...(keep ? { keep } : {}) },
         }),
     },
 
@@ -1192,6 +1192,7 @@ export function createStudioSDK() {
         apiFetch("/api/studio/mcp/servers/disconnect", { method: "POST", body: { server_id: serverId } }),
       remove: (serverId) =>
         apiFetch("/api/studio/mcp/servers/remove", { method: "POST", body: { server_id: serverId } }),
+      atStart: (serverId, on) => apiFetch("/api/studio/mcp/servers/at_start", { method: "POST", body: { server_id: serverId, on } }),
       setPolicy: (serverId, toolName, policy) =>
         apiFetch("/api/studio/mcp/servers/policy", {
           method: "POST",
